@@ -1,0 +1,8 @@
+numpy
+pandas
+scipy
+scikit-learn==1.9.1
+joblib
+yfinance
+minio>=7.2,<8
+requests

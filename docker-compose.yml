@@ -1,0 +1,48 @@
+# Los 3 contenedores del proyecto. Se arrancan todos juntos con:   docker compose up --build -d
+#
+#   http://localhost:8080   Airflow  (el DAG var_sp500: leer datos -> entrenar -> subir a MinIO)
+#   http://localhost:9001   MinIO    (donde se guarda el modelo)   usuario: minioadmin  contraseña: minioadmin
+#   http://localhost:8000   API      (la aplicación que usa el modelo)
+
+services:
+
+  minio:
+    # MinIO ya no publica imágenes oficiales; esta se compila desde su código oficial
+    image: netvark/minio:latest
+    ports:
+      - "9000:9000"     # puerto por el que hablan los programas con MinIO
+      - "9001:9001"     # página web de MinIO
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_datos:/data        # así lo guardado en MinIO no se pierde al apagar
+
+  airflow:
+    build: ./airflow             # se construye con airflow/Dockerfile
+    command: standalone          # Airflow completo en un solo contenedor (para uso local)
+    ports:
+      - "8080:8080"
+    environment:
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"    # entrar sin contraseña (solo en local)
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"                    # no cargar los DAGs de ejemplo
+      MINIO_HOST: minio:9000
+      MINIO_USUARIO: minioadmin
+      MINIO_CLAVE: minioadmin
+      API_URL: http://api:8000
+    depends_on:
+      - minio
+
+  api:
+    build: ./api                 # se construye con api/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      MINIO_HOST: minio:9000
+      MINIO_USUARIO: minioadmin
+      MINIO_CLAVE: minioadmin
+    depends_on:
+      - minio
+
+volumes:
+  minio_datos:

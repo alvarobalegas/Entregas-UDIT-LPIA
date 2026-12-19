@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calculadora de VaR · S&amp;P 500</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: herramienta de trabajo de un gestor de riesgos: la cifra primero, el detalle debajo.
+   IDEA: el terminal de riesgo de una mesa: eliges el día y el capital, y responde cuánto podrías perder mañana.
+   PICTURE: la cifra del VaR en el campo menta y, al lado, el gráfico de los últimos meses con el VaR siguiendo al mercado.
+   COLOUR and TYPE: blanco y negro con un campo menta (#b8f5d0), como la presentación; Space Grotesk 700 + Inter.
+   LAYOUT: barra superior con los controles; resultado partido (cifra / regímenes y tabla); gráfico a ancho completo. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#111,#f1f1f1);--muted:light-dark(#555,#a9a9a9);--line:light-dark(#e4e4e4,#2a2a2a);
+ --card:light-dark(#f6f6f6,#151515);--field:light-dark(#b8f5d0,#0f1a14);--field-ink:light-dark(#0b0b0b,#b8f5d0);
+ --s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00a383,#00a888);--s5:light-dark(#e0558f,#e24d8b);
+ --ret:light-dark(#c4c4c4,#4a4a4a);--bad:light-dark(#c7352f,#eb6263);--ok:light-dark(#1f7a45,#5fd18c);
+ --r0:light-dark(#2e9e5b,#3fbf74);--r1:light-dark(#e3a008,#e8b130);--r2:light-dark(#c7352f,#eb6263)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:700;line-height:1.1;margin:0 0 .4em}
+h1{font-size:clamp(22px,2.6vw,28px)}h2{font-size:22px}h3{font-size:17px}
+a{color:inherit}
+header{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between;padding:14px max(4vw,16px);border-bottom:1px solid var(--line)}
+header nav{display:flex;gap:4px;flex-wrap:wrap}
+header nav a{text-decoration:none;font-size:14px;padding:10px 12px;border-radius:8px;min-height:44px;display:flex;align-items:center}
+header nav a:hover,header nav a:focus-visible{background:var(--card);outline:none}
+main{max-width:1180px;margin:0 auto;padding:20px max(4vw,16px) 48px}
+.controls{display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin-bottom:18px}
+label{display:grid;gap:4px;font-size:14px;color:var(--muted)}
+input{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input:focus-visible,button:focus-visible{outline:2px solid var(--s1);outline-offset:2px}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.quick{display:flex;gap:6px;flex-wrap:wrap}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:20px;align-items:start}
+@media(max-width:820px){.top{grid-template-columns:1fr}}
+.field{background:var(--field);color:var(--field-ink);border-radius:16px;padding:22px 24px;display:flex;flex-direction:column;gap:6px}
+.big{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;font-size:clamp(52px,7vw,84px);line-height:1;font-variant-numeric:tabular-nums}
+.eur{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;font-size:26px}
+.small{font-size:14px;opacity:.85}
+.status{margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.45);font-size:15px}
+:root[data-theme=dark] .status{background:rgba(255,255,255,.06)}
+.status b.no{color:var(--bad)}.status b.ok{color:var(--ok)}
+.card{background:var(--card);border-radius:16px;padding:18px 20px}
+.rows{display:grid;gap:8px;margin:.4em 0 1em}
+.row{display:grid;grid-template-columns:90px minmax(0,1fr) 64px;gap:10px;align-items:center;font-size:14px}
+.track{height:18px;background:var(--bg);border-radius:4px;overflow:hidden}
+.bar{height:100%;border-radius:0 4px 4px 0}
+@media(prefers-reduced-motion:no-preference){.bar{transition:width .5s ease}}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
+.kpi{background:var(--bg);border-radius:10px;padding:10px 12px}
+.kpi b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:22px;font-variant-numeric:tabular-nums}
+.kpi span{font-size:13px;color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600}
+tr.me td{font-weight:600}
+.scroll{overflow-x:auto}
+section{margin-top:26px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:14px;margin:.2em 0}
+.legend button{border:0;min-height:36px;padding:0 6px;border-radius:6px;background:none;display:inline-flex;align-items:center;gap:6px}
+.legend button[aria-pressed=true]{background:none;color:var(--ink)}
+.legend button[aria-pressed=false]{opacity:.35;text-decoration:line-through;background:none;color:var(--ink)}
+.legend i{display:inline-block;width:18px;height:3px;border-radius:2px}
+.fig{position:relative;min-height:380px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 9px;border-radius:6px;white-space:nowrap;display:none;z-index:2}
+.note{font-size:14px;color:var(--muted);max-width:80ch}
+.err{background:var(--card);border-left:3px solid var(--bad);padding:10px 14px;border-radius:0 10px 10px 0;display:none}
+</style>
+</head>
+<body>
+<header>
+ <h1>Calculadora de VaR · S&amp;P 500</h1>
+ <nav><a href="/presentacion">Presentación del trabajo</a><a href="/docs">API (Swagger)</a></nav>
+</header>
+<main>
+ <div class="controls">
+  <label>Información hasta el cierre del<input type="date" id="fecha"></label>
+  <label>Capital (€)<input type="number" id="capital" value="1000000" min="1" step="10000" inputmode="numeric"></label>
+  <button class="main" id="calcular">Calcular VaR</button>
+  <div class="quick" role="group" aria-label="Atajos">
+   <button data-f="ultimo">Último dato</button><button data-f="2020-03-16">Pánico COVID</button><button data-f="2025-04-04">Aranceles 2025</button><button data-f="2017-12-29">Calma 2017</button>
+  </div>
+ </div>
+ <p class="err" id="err"></p>
+
+ <div class="top">
+  <div class="field">
+   <div class="small" id="hdr">Calculando…</div>
+   <div class="big" id="v95">–</div>
+   <div class="eur" id="e95"></div>
+   <div class="small" id="txt95"></div>
+   <div class="status" id="status"></div>
+  </div>
+  <div class="card">
+   <div class="kpis" id="kpis"></div>
+   <h3>¿Qué régimen espera la red para mañana?</h3>
+   <div class="rows" id="reg"></div>
+   <div class="scroll"><table id="tab"></table></div>
+  </div>
+ </div>
+
+ <section>
+  <h2>El VaR al 95 % en los meses anteriores</h2>
+  <div class="quick" role="group" aria-label="Periodo del gráfico"><button data-m="6" aria-pressed="false">6 meses</button><button data-m="12" aria-pressed="true">1 año</button><button data-m="24" aria-pressed="false">2 años</button></div>
+  <div class="legend" id="leg"></div>
+  <div class="fig" id="chart"></div>
+  <p class="note" id="chartNote"></p>
+ </section>
+
+ <section>
+  <h2>De dónde sale el modelo</h2>
+  <p class="note">El DAG <b>var_sp500</b> de Airflow descarga los precios del S&amp;P 500, entrena la red HMM-LSTM y sube el modelo a MinIO. Esta aplicación lo descarga de MinIO al arrancar y cada vez que el DAG termina. <a href="http://localhost:8080">Abrir Airflow</a> · <a href="http://localhost:9001">Abrir MinIO</a></p>
+ </section>
+
+ <section>
+  <p class="note" id="foot"></p>
+ </section>
+</main>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const nf = (v, d = 2) => v == null || isNaN(v) ? "–" : Number(v).toLocaleString("es-ES", {minimumFractionDigits: d, maximumFractionDigits: d});
+const pct = (v, d = 2) => nf(v, d) + " %";
+const eur = v => Number(v).toLocaleString("es-ES", {maximumFractionDigits: 0}) + " €";
+const RC = {"calma": "--r0", "tensión": "--r1", "crisis": "--r2", "turbulento": "--r2"};
+const COL = {"GARCH(1,1)-t": "--s3", "Normal 250d": "--s5", "Histórico 250d": "--muted"};
+let INFO = null, meses = 12, last = null;
+
+async function api(url) {
+  const r = await fetch(url);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+const isoAdd = (iso, months, days = 0) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + months); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+
+async function calcular() {
+  $("#err").style.display = "none";
+  const f = $("#fecha").value, cap = Math.max(1, +$("#capital").value || 1000000);
+  try {
+    const r = await api(`/var?fecha=${encodeURIComponent(f)}&capital=${cap}`);
+    last = r; pintar(r, cap);
+    await grafico(r.informacion_hasta);
+  } catch (e) { $("#err").textContent = "No se pudo calcular: " + e.message; $("#err").style.display = "block"; }
+}
+
+function pintar(r, cap) {
+  const me = r.modelo, v = r.var_pct[me];
+  const sig = r.sesion_siguiente;
+  $("#hdr").innerHTML = `Con la información hasta el cierre del <b>${esc(r.informacion_hasta)}</b>, para ${sig ? "la sesión del <b>" + esc(sig.fecha) + "</b>" : "<b>la próxima sesión</b>"} · VaR al 95 % de ${esc(me)}`;
+  $("#v95").textContent = pct(v.var_95);
+  $("#e95").textContent = eur(v.perdida_var_95_eur) + " de " + eur(cap);
+  $("#txt95").textContent = `19 de cada 20 días la pérdida sería menor. Si se supera, la pérdida media esperada (ES) es del ${pct(v.es_95)}.`;
+  if (sig) {
+    const real = sig.retorno_real_pct, ganancia = cap * (Math.exp(real / 100) - 1);
+    const viol99 = real < -v.var_99;
+    $("#status").innerHTML = `Lo que pasó: <b>${real >= 0 ? "+" : ""}${pct(real)}</b> (${ganancia >= 0 ? "ganancia" : "pérdida"} de ${eur(Math.abs(ganancia))}). ` +
+      (sig.violacion_var_95 ? `<b class="no">Violación del VaR 95 %${viol99 ? " y del 99 %" : ""}.</b>` : `<b class="ok">Sin violación.</b>`) +
+      (r.dentro_del_entrenamiento ? `<br><span class="small">Esta fecha es anterior al fin del entrenamiento (${esc(INFO.entrenado_hasta)}): el modelo ya había visto ese periodo.</span>` : "");
+  } else {
+    $("#status").innerHTML = "La próxima sesión aún no ha ocurrido: esta es una predicción real hacia el futuro.";
+  }
+  $("#kpis").innerHTML = [["VaR 99 %", pct(v.var_99)], ["Pérdida 99 %", eur(v.perdida_var_99_eur)], ["ES 99 %", pct(v.es_99)], ["Factor de volatilidad", "×" + nf(r.factor_volatilidad)]]
+    .map(([a, b]) => `<div class="kpi"><b>${b}</b><span>${a}</span></div>`).join("");
+  $("#reg").innerHTML = r.regimenes.map(g => `<div class="row"><span>${esc(g.nombre)}</span><span class="track"><span class="bar" style="display:block;width:${(100 * g.probabilidad).toFixed(1)}%;background:var(${RC[g.nombre] || "--s1"})"></span></span><span style="text-align:right">${pct(100 * g.probabilidad, 1)}</span></div>`).join("") +
+    `<div class="note">Volatilidad diaria de cada régimen ese día: ${r.regimenes.map(g => `${esc(g.nombre)} ${pct(g.volatilidad_diaria_pct)}`).join(" · ")}.</div>`;
+  const mods = [me, "GARCH(1,1)-t", "Normal 250d", "Histórico 250d"];
+  $("#tab").innerHTML = `<thead><tr><th>Modelo</th><th>VaR 95 %</th><th>Pérdida 95 %</th><th>VaR 99 %</th><th>ES 95 %</th></tr></thead><tbody>` +
+    mods.map(m => { const x = r.var_pct[m]; return `<tr class="${m === me ? "me" : ""}"><td>${esc(m)}</td><td>${pct(x.var_95)}</td><td>${eur(x.perdida_var_95_eur)}</td><td>${pct(x.var_99)}</td><td>${pct(x.es_95)}</td></tr>`; }).join("") + "</tbody>";
+}
+
+/* ---------- gráfico ---------- */
+const hidden = new Set();
+let S = null, marca = null;
+async function grafico(fecha) {
+  const desde = isoAdd(fecha, -meses), hasta = isoAdd(fecha, 0, 31);
+  S = await api(`/var/serie?desde=${desde}&hasta=${hasta}`);
+  marca = S.fechas.find(f => f > fecha) || null;
+  const items = [["retorno diario", "--ret", "bar"], [S.modelo, "--s2", "line"], ["GARCH(1,1)-t", "--s3", "line"], ["Normal 250d", "--s5", "line"], ["violaciones de " + S.modelo, "--ink", "x"]];
+  $("#leg").innerHTML = items.map(([k, c, t]) => `<button type="button" data-k="${esc(k)}" aria-pressed="${!hidden.has(k)}">${t === "x" ? "<b>×</b>" : `<i style="background:var(${c});${t === "bar" ? "height:10px" : ""}"></i>`}${esc(k)}</button>`).join("");
+  $("#leg").querySelectorAll("button").forEach(b => b.onclick = () => { const k = b.dataset.k; hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); });
+  const v = S.var["95"][S.modelo], n = S.fechas.length, nv = S.retorno.filter((x, i) => x < -v[i]).length;
+  $("#chartNote").textContent = `Del ${S.fechas[0]} al ${S.fechas[n - 1]}: ${n} sesiones. ${S.modelo} tuvo ${nv} violaciones del VaR 95 % (${pct(100 * nv / n, 1)} de los días; lo prometido es un 5 %). La franja vertical marca la sesión calculada arriba. Pulsa la leyenda para ocultar o mostrar series.`;
+  draw();
+}
+const el = $("#chart"), svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), tip = document.createElement("div");
+tip.className = "tip"; el.append(svg, tip);
+function draw() {
+  if (!S) return;
+  const W = el.clientWidth, H = el.clientHeight, m = {l: 48, r: 10, t: 10, b: 26}, n = S.fechas.length;
+  const sx = i => m.l + (i + 0.5) / n * (W - m.l - m.r);
+  const series = [[S.modelo, "--s2", S.var["95"][S.modelo], 2], ["GARCH(1,1)-t", "--s3", S.var["95"]["GARCH(1,1)-t"], 1.3], ["Normal 250d", "--s5", S.var["95"]["Normal 250d"], 1.3]].filter(s => !hidden.has(s[0]));
+  let ys = [0]; if (!hidden.has("retorno diario")) ys = ys.concat(S.retorno); series.forEach(s => ys = ys.concat(s[2].map(x => -x)));
+  let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .06; y0 -= pad; y1 += pad;
+  const sy = v => m.t + (1 - (v - y0) / (y1 - y0)) * (H - m.t - m.b);
+  const raw = (y1 - y0) / 5, p10 = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map(k => k * p10).find(k => k >= raw);
+  let g = "";
+  for (let v = Math.ceil(y0 / st) * st; v <= y1; v += st) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(v)}" y2="${sy(v)}" stroke="var(--line)"/><text x="${m.l - 6}" y="${sy(v) + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${nf(v, Number.isInteger(+v.toFixed(6)) ? 0 : 1)} %</text>`;
+  g += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(0)}" y2="${sy(0)}" stroke="var(--muted)"/>`;
+  if (marca) { const i = S.fechas.indexOf(marca), w = Math.max(4, (W - m.l - m.r) / n); g += `<rect x="${sx(i) - w / 2}" y="${m.t}" width="${w}" height="${H - m.t - m.b}" fill="var(--field)" opacity=".9"/>`; }
+  let lastM = "";
+  S.fechas.forEach((f, i) => { const mm = f.slice(0, 7); if (mm !== lastM) { lastM = mm; if (f.slice(5, 7) % (n > 300 ? 3 : 1) === 0 || n < 200) g += `<text x="${sx(i)}" y="${H - 6}" text-anchor="middle" font-size="12" fill="var(--muted)">${["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"][+f.slice(5, 7) - 1]}${f.slice(5, 7) === "01" ? " " + f.slice(0, 4) : ""}</text>`; } });
+  if (!hidden.has("retorno diario")) { const bw = Math.max(1, (W - m.l - m.r) / n * .7); S.retorno.forEach((r, i) => { g += `<rect x="${sx(i) - bw / 2}" y="${sy(Math.max(0, r))}" width="${bw}" height="${Math.max(.5, Math.abs(sy(r) - sy(0)))}" fill="var(--ret)"/>`; }); }
+  series.forEach(([k, c, arr, w]) => { g += `<path d="${arr.map((x, i) => (i ? "L" : "M") + sx(i).toFixed(1) + "," + sy(-x).toFixed(1)).join("")}" fill="none" stroke="var(${c})" stroke-width="${w}"/>`; });
+  if (!hidden.has("violaciones de " + S.modelo)) { const v = S.var["95"][S.modelo]; S.retorno.forEach((r, i) => { if (r < -v[i]) { const x = sx(i), y = sy(r); g += `<path d="M${x - 4},${y - 4}L${x + 4},${y + 4}M${x - 4},${y + 4}L${x + 4},${y - 4}" stroke="var(--ink)" stroke-width="2"/>`; } }); }
+  g += `<line id="cx" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" stroke="var(--muted)" visibility="hidden"/>`;
+  svg.innerHTML = g;
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round((e.clientX - r.left - m.l) / (W - m.l - m.r) * n - .5)));
+    const cx = svg.querySelector("#cx"); cx.setAttribute("x1", sx(i)); cx.setAttribute("x2", sx(i)); cx.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b>${S.fechas[i]}</b><br>retorno: ${pct(S.retorno[i])}<br>` + [S.modelo, "GARCH(1,1)-t", "Normal 250d"].map(k => `VaR 95 % ${esc(k)}: ${pct(S.var["95"][k][i])}`).join("<br>");
+    tip.style.display = "block"; tip.style.left = Math.min(e.clientX - r.left + 12, W - tip.offsetWidth - 4) + "px"; tip.style.top = "12px";
+  };
+  svg.onmouseleave = () => { tip.style.display = "none"; svg.querySelector("#cx")?.setAttribute("visibility", "hidden"); };
+}
+const ro = new ResizeObserver(draw); ro.observe(el);
+
+/* ---------- arranque ---------- */
+$("#calcular").onclick = calcular;
+$("#fecha").onchange = calcular;
+$("#capital").onchange = calcular;
+document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { $("#fecha").value = b.dataset.f === "ultimo" ? INFO.datos_hasta : b.dataset.f; calcular(); });
+document.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { meses = +b.dataset.m; document.querySelectorAll("[data-m]").forEach(x => x.setAttribute("aria-pressed", x === b)); if (last) grafico(last.informacion_hasta); });
+api("/info").then(i => {
+  INFO = i;
+  const f = $("#fecha"); f.max = i.datos_hasta; f.min = "1991-01-15"; f.value = i.datos_hasta;
+  $("#foot").textContent = `Modelo ${i.modelo} (${i.regimenes} regímenes, ventana de ${i.ventana_dias} días), entrenado con datos hasta el ${i.entrenado_hasta}. Datos del ${i.ticker} del ${i.datos_desde} al ${i.datos_hasta}. Las fechas posteriores al fin del entrenamiento son predicciones fuera de muestra. Modelo cargado desde: ${i.origen}.`;
+  calcular();
+}).catch(e => { $("#err").textContent = e.message; $("#err").style.display = "block"; });
+}
+</script>
+</body>
+</html>

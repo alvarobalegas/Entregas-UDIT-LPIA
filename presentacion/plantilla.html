@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VaR del S&amp;P 500 con HMM-LSTM</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: un trabajo de clase explicado como lo haría la sección de gráficos de un buen periódico: el hallazgo primero, sin adornos.
+   IDEA: un informe de riesgos de banco: cada sección es una página con su conclusión arriba, su gráfico y su fórmula.
+   PICTURE: el S&P 500 desde 1990 con las crisis marcadas, y después el VaR siguiendo al mercado día a día.
+   COLOUR and TYPE: blanco y negro más un campo menta (#b8f5d0); de noche negro con la menta como tinta. Space Grotesk 700 + Inter.
+   LAYOUT: portada partida (campo menta con la cifra / gráfico en blanco), luego bandas de lectura de 1100px con figura y guion. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#111111,#f1f1f1);--muted:light-dark(#555555,#a9a9a9);
+ --line:light-dark(#e4e4e4,#2a2a2a);--card:light-dark(#f7f7f7,#151515);--mint:#b8f5d0;
+ --field:light-dark(#b8f5d0,#0f1a14);--field-ink:light-dark(#0b0b0b,#b8f5d0);
+ --s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--s3:light-dark(#00b894,#00a888);
+ --s4:light-dark(#c98a00,#d28e05);--s5:light-dark(#e0558f,#e24d8b);--s7:light-dark(#6a4ce2,#9887ef);
+ --ret:light-dark(#c9c9c9,#4a4a4a);--shade:light-dark(rgba(236,70,71,.10),rgba(235,98,99,.16));--bad:light-dark(#c7352f,#eb6263)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:700;line-height:1.08;text-wrap:balance;margin:0 0 .5em}
+h1{font-size:clamp(34px,4.6vw,52px)}h2{font-size:clamp(26px,3vw,36px)}h3{font-size:20px;margin-top:1.2em}
+p{margin:.4em 0 1em;max-width:70ch}a{color:inherit}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px);border-top:1px solid var(--line)}
+.in{max-width:1100px;margin:0 auto}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+nav .scroll{display:flex;gap:4px;max-width:1100px;margin:0 auto;padding:6px max(5vw,16px);overflow-x:auto}
+nav a{flex:none;text-decoration:none;font-size:14px;padding:10px 12px;border-radius:8px;min-height:44px;display:flex;align-items:center}
+nav a:hover,nav a:focus-visible{background:var(--card);outline:none}
+@media(max-width:900px){nav{position:static}}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);min-height:min(84vh,720px)}
+.hero .field{background:var(--field);color:var(--field-ink);padding:clamp(28px,5vw,64px) max(5vw,16px);display:flex;flex-direction:column;justify-content:center}
+.hero .sub{font-size:17px;max-width:44ch}
+.big{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:700;font-size:clamp(56px,9vw,112px);line-height:1;margin:.25em 0 .1em;font-variant-numeric:tabular-nums}
+.hero .pic{padding:clamp(20px,3vw,40px);display:flex;flex-direction:column}
+.hero .pic .fig{flex:1;min-height:360px}
+.by{font-size:14px;opacity:.8;margin-top:1.5em}
+@media(max-width:760px){.hero{grid-template-columns:1fr}}
+.fig{position:relative;min-height:340px}.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig.sm{min-height:240px}
+.cap{font-size:14px;color:var(--muted);margin:.4em 0 1.2em}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin:.3em 0}
+.legend i{display:inline-block;width:18px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px}
+.card{background:var(--card);border-radius:14px;padding:18px 20px}
+.card h3{margin-top:0}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}
+.txt th,.txt td{text-align:left;white-space:normal}
+.k{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:700;font-size:30px;font-variant-numeric:tabular-nums}
+.math{overflow-x:auto;margin:.6em 0;font-size:15px}
+details.guion{border-left:3px solid var(--mint);background:var(--card);border-radius:0 10px 10px 0;padding:4px 16px;margin:1.2em 0}
+details.guion summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+details.qa{border-bottom:1px solid var(--line);padding:4px 0}
+details.qa summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{font-weight:600;color:var(--muted)}
+tr.best td{font-weight:600}
+.scroll{overflow-x:auto}
+.rows{display:grid;gap:6px;margin:.5em 0 1em}
+.row{display:grid;grid-template-columns:150px minmax(0,1fr) 70px;gap:10px;align-items:center;font-size:14px}
+.track{position:relative;height:22px}
+.bar{position:absolute;left:0;top:3px;height:16px;border-radius:0 4px 4px 0;background:var(--ret)}
+.row.best .bar{background:var(--s1)}
+.target{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--bad)}
+.row .v{text-align:right;font-variant-numeric:tabular-nums}
+.pill{display:inline-flex;gap:6px;flex-wrap:wrap;margin:.4em 0 .8em}
+.pill button{font:inherit;font-size:14px;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.pill button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.pill button:focus-visible{outline:2px solid var(--s1);outline-offset:2px}
+.tl{display:grid;grid-template-columns:repeat(37,minmax(0,1fr));gap:2px;margin:.6em 0}
+.tl span{height:34px;border-radius:3px}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 9px;border-radius:6px;white-space:nowrap;z-index:3;display:none}
+.arch{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:stretch;margin:1em 0}
+.arch div{background:var(--card);border-radius:12px;padding:12px;font-size:14px}
+.arch b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:16px;margin-bottom:4px}
+.arch div:nth-child(3){background:var(--field);color:var(--field-ink)}
+@media(max-width:700px){.arch{grid-template-columns:1fr 1fr}}
+.calc{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin:.5em 0 1em}
+.calc label{display:grid;gap:4px;font-size:14px;color:var(--muted)}
+.calc input{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+.calc input:focus-visible{outline:2px solid var(--s1);outline-offset:1px}
+.calc .pill{margin:0}
+.res{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:24px;align-items:start;margin-bottom:1em}
+.res .field{background:var(--field);color:var(--field-ink);border-radius:14px;padding:20px 22px}
+.res .k{font-size:clamp(34px,5vw,48px)}
+@media(max-width:700px){.res{grid-template-columns:1fr}}
+.ok{font-weight:600}.no{font-weight:600;color:var(--bad)}
+.warn{background:var(--card);border-radius:10px;padding:10px 14px;font-size:14px}
+@media(max-width:600px){table{font-size:13px}.row{grid-template-columns:110px minmax(0,1fr) 58px}}
+@media(prefers-reduced-motion:no-preference){.bar{transition:width .6s ease}}
+</style>
+<script>window.MathJax={tex:{inlineMath:[["\\(","\\)"]],displayMath:[["\\[","\\]"]]},svg:{fontCache:"global"}};</script>
+</head>
+<body>
+<nav><div class="scroll">
+<a href="#inicio">Inicio</a><a href="#problema">El problema</a><a href="#datos">Los datos</a><a href="#herramientas">Herramientas</a><a href="#modelo">El modelo</a><a href="#protocolo">Protocolo</a><a href="#resultados">Resultados</a><a href="#anio">2026</a><a href="#calculadora">Calculadora</a><a href="#montecarlo">Monte Carlo</a><a href="#conclusiones">Conclusiones</a><a href="#chuleta">Chuleta</a><a href="#preguntas">Preguntas</a>
+</div></nav>
+
+<header class="hero" id="inicio">
+ <div class="field">
+  <h1>¿Cuánto puede perder mañana el S&amp;P 500?</h1>
+  <p class="sub">Valor en Riesgo con una red LSTM que reconoce regímenes de mercado, inicializada con un Hidden Markov Model (Arimond et al., 2020), frente al GARCH y los métodos clásicos.</p>
+  <div class="big" id="heroNum">–</div>
+  <p class="sub" id="heroTxt">Cargando resultados…</p>
+  <p class="by">Álvaro Manuel Balegas López · Máster en IA, UDIT · Lenguajes de Programación para IA</p>
+ </div>
+ <div class="pic">
+  <div class="legend"><span><i style="background:var(--ink)"></i>S&amp;P 500 (escala log)</span><span><i style="background:var(--shade);height:12px"></i>crisis</span></div>
+  <div class="fig" id="chPrice"></div>
+  <p class="cap" id="capPrice"></p>
+ </div>
+</header>
+
+<section class="band" id="problema"><div class="in">
+ <h2>El VaR es un cuantil: la pérdida que solo se supera el 5 % de los días</h2>
+ <p>Si los retornos de mañana tienen una distribución, el VaR al 95 % es el punto que deja a su izquierda el 5 % de los casos peores, con el signo cambiado para expresarlo como pérdida. El problema es <b>qué distribución</b> usar. Con la misma varianza, una t de Student concentra más días cerca de cero y deja los extremos mucho más lejos: al 95 % las dos dan un VaR parecido, pero al 99 % la t da uno bastante mayor. Pulsa los dos botones.</p>
+ <div class="math">\[ \text{VaR}_{1-\alpha} = -\,q_\alpha(r_{t+1}\mid \text{pasado}) \qquad\qquad \text{ES}_{1-\alpha} = -\,\mathbb E\!\left[r_{t+1}\mid r_{t+1}\lt q_\alpha\right] \]</div>
+ <div class="pill" role="group" aria-label="Nivel del VaR"><button data-a="0.05" aria-pressed="true">VaR 95 %</button><button data-a="0.01" aria-pressed="false">VaR 99 %</button></div>
+ <div class="legend"><span><i style="background:var(--ink)"></i>Normal</span><span><i style="background:var(--s2)"></i>t de Student (misma varianza)</span><span><i style="background:var(--shade);height:12px"></i>cola α de la t</span></div>
+ <div class="fig sm" id="chDens"></div>
+ <p class="cap" id="capDens"></p>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"Un banco necesita saber cuánto puede perder mañana en un mal día. El VaR al 95 % es la pérdida que solo se supera uno de cada veinte días. Matemáticamente es un cuantil de la distribución del retorno de mañana. La clave es que esa distribución cambia: en una crisis la campana se ensancha, y además las colas son más gordas que las de una normal. Si usamos una normal, el VaR se queda corto justo cuando más falta hace."</p>
+ <p>Añade el ES: "el VaR dice dónde empieza el desastre; el Expected Shortfall dice cuánto se pierde de media cuando llega. Es la medida de Basilea III."</p>
+ </details>
+</div></section>
+
+<section class="band" id="datos"><div class="in">
+ <h2>Los retornos no son normales y la volatilidad tiene memoria</h2>
+ <p id="txtDatos"></p>
+ <div class="grid2">
+  <div class="card"><h3>Colas gruesas</h3><div class="k" id="kExt"></div><p id="kExtTxt"></p></div>
+  <div class="card"><h3>Grados de libertad de la t</h3><div class="k" id="kNu"></div><p id="kNuTxt"></p></div>
+ </div>
+ <h3>Autocorrelación: la dirección no se predice, la magnitud sí</h3>
+ <div class="legend"><span><i style="background:var(--muted)"></i>r<sub>t</sub> (dirección)</span><span><i style="background:var(--s1)"></i>|r<sub>t</sub>| (magnitud)</span><span><i style="background:var(--shade);height:12px"></i>zona de ruido</span></div>
+ <div class="fig sm" id="chAcf"></div>
+ <p class="cap">Autocorrelación de los retornos y de su valor absoluto a 1-60 días. Lo que sale de la banda gris es significativo.</p>
+ <h3>Variables de entrada de la red y el día siguiente</h3>
+ <div class="legend"><span><i style="background:var(--muted)"></i>r(t−j) → r(t+1)</span><span><i style="background:var(--s1)"></i>|r|(t−j) → |r(t+1)|</span><span><i style="background:var(--s5)"></i>r(t−j) → |r(t+1)|</span></div>
+ <div class="fig sm" id="chCorr"></div>
+ <p class="cap">Correlación de Spearman entre cada día de la ventana de 30 días (desfase j) y el día siguiente, con datos de entrenamiento. Las caídas (negativo en rosa) anuncian más turbulencia que las subidas: por eso la red recibe r con signo y |r|.</p>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"Del EDA saco cuatro hechos. Uno: los retornos no son normales; hay decenas de veces más días extremos de los que permitiría una campana. Dos: la t de Student ajusta mucho mejor; sus grados de libertad se estiman por máxima verosimilitud. Tres: no se puede predecir si mañana sube o baja, pero sí cuánto se va a mover: la autocorrelación de |r| dura más de dos meses. Cuatro: las caídas anuncian más volatilidad que las subidas."</p>
+ <p>"Por eso las entradas de la red son una ventana de 30 días con r y |r|: la correlación de |r| con el día siguiente sigue siendo significativa a 30 días."</p>
+ </details>
+</div></section>
+
+<section class="band" id="herramientas"><div class="in">
+ <h2>Cuatro herramientas antes del modelo</h2>
+ <div class="grid4">
+  <div class="card"><h3>t de Student</h3><p>Una campana con un parámetro más, ν, que controla el grosor de las colas. ν se estima por <b>máxima verosimilitud</b>: los valores que hacen más probables los datos.</p><div class="math">\[ f(x)=\frac{\Gamma\!\left(\frac{\nu+1}{2}\right)}{\Gamma\!\left(\frac{\nu}{2}\right)\sqrt{\nu\pi}}\left(1+\frac{x^2}{\nu}\right)^{-\frac{\nu+1}{2}} \]</div><p id="tNu"></p></div>
+  <div class="card"><h3>Monte Carlo</h3><p>Calcular una probabilidad <b>simulando</b>: repetir el experimento N veces y contar. El error baja como 1/√N, así que una cifra decimal más cuesta 100 veces más simulaciones.</p><div class="math">\[ P(A)\approx \frac{\#\{\text{simulaciones con } A\}}{N},\qquad \text{error}\propto\frac{1}{\sqrt N} \]</div></div>
+  <div class="card"><h3>GARCH(1,1)-t</h3><p>La volatilidad de hoy = nivel base + reacción al susto de ayer + inercia. Reproduce las rachas de turbulencia con 5 parámetros. Es el rival a batir.</p><div class="math">\[ \sigma_t^2=\omega+a\,\varepsilon_{t-1}^2+b\,\sigma_{t-1}^2 \]</div><p id="tGarch"></p></div>
+  <div class="card"><h3>Hidden Markov Model</h3><p>El mercado salta entre regímenes ocultos (calma / turbulencia), cada uno una normal con su media μ<sub>k</sub> y volatilidad σ<sub>k</sub>. Se estima con Baum-Welch (EM): medias y varianzas ponderadas por la probabilidad de cada régimen.</p><div class="math">\[ \mu_k=\frac{\sum_t\gamma_t(k)\,r_t}{\sum_t\gamma_t(k)},\quad \sigma_k^2=\frac{\sum_t\gamma_t(k)(r_t-\mu_k)^2}{\sum_t\gamma_t(k)} \]</div><p id="tHmm"></p></div>
+ </div>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"El GARCH es el modelo clásico de volatilidad y lo uso de rival. Un dato importante: si divido cada retorno por la volatilidad que esperaba el GARCH, la curtosis se desploma. Es decir, las colas gordas vienen sobre todo de que la volatilidad cambia. Eso justifica modelar regímenes."</p>
+ <p>"El HMM encuentra los regímenes sin darle ninguna fecha: su probabilidad de régimen turbulento es casi 1 en 2008 y casi 0 en 2017. Sus μ<sub>k</sub> y σ<sub>k</sub> son el catálogo de regímenes que luego uso para inicializar la red."</p>
+ </details>
+</div></section>
+
+<section class="band" id="modelo"><div class="in">
+ <h2>El modelo: una LSTM que elige el régimen de mañana</h2>
+ <div class="arch">
+  <div><b>Entrada</b>30 días × [r, |r|], estandarizados</div>
+  <div><b>LSTM</b>8 neuronas con memoria (puertas de olvido, entrada y salida)</div>
+  <div><b>Softmax</b>pesos φ<sub>k</sub> de cada régimen; suman 1</div>
+  <div><b>Mezcla</b>Σ φ<sub>k</sub> · N(μ<sub>k</sub>, σ<sub>k</sub>²), con μ<sub>k</sub>, σ<sub>k</sub> iniciados con el HMM</div>
+  <div><b>VaR</b>cuantil α de la mezcla (bisección)</div>
+ </div>
+ <div class="math">\[ p(r_{t+1}\mid\text{pasado})=\sum_{k=1}^{K}\varphi_k(t)\,\mathcal N(r_{t+1}\mid\mu_k,\sigma_k^2)\qquad \mathcal L=-\frac{1}{5}\sum_{j=1}^{5}\ln\sum_k\varphi_k(t)\,\mathcal N(r_{t+j}\mid\mu_k,\sigma_k^2) \]</div>
+ <p>Se entrena en <b>PyTorch</b> minimizando la log-verosimilitud negativa (NLL) de los <b>5 días siguientes</b>: un solo día es una señal muy ruidosa del régimen, y los regímenes duran semanas. Al usarla solo se necesita el día siguiente.</p>
+ <h3>Las tres redes que comparo</h3>
+ <div class="scroll"><table class="txt">
+  <thead><tr><th>Red</th><th>Regímenes</th><th>μ<sub>k</sub>, σ<sub>k</sub> iniciales</th><th>Pérdida equilibrada</th><th>Factor de volatilidad</th></tr></thead>
+  <tbody>
+  <tr><td>LSTM-MDN (sin HMM)</td><td>2</td><td>aleatorios</td><td>no</td><td>no</td></tr>
+  <tr><td>HMM-LSTM (paper)</td><td>2</td><td>HMM</td><td>sí</td><td>no</td></tr>
+  <tr><td>HMM-LSTM-σ (variante)</td><td>3</td><td>HMM</td><td>no</td><td>σ<sub>k</sub>·e<sup>s<sub>t</sub></sup></td></tr>
+  </tbody></table></div>
+ <h3>¿Sobreajusta? La curva de aprendizaje, bien leída</h3>
+ <div class="legend"><span><i style="background:var(--s1)"></i>entrenamiento</span><span><i style="background:var(--s2)"></i>validación interna</span></div>
+ <div class="fig sm" id="chCurve"></div>
+ <p class="cap" id="capCurve"></p>
+ <h3>¿Qué entradas usa la red? Importancia por permutación</h3>
+ <div class="rows" id="rowsImp"></div>
+ <p class="cap">Cuánto empeora la NLL en validación al barajar cada entrada entre los ejemplos. Mayor = más importante.</p>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"La red lee los últimos 30 días y da, para mañana, la probabilidad de cada régimen. Cada régimen es una normal con su media y su volatilidad. La mezcla de normales da colas gordas de forma natural, y como los pesos cambian cada día, el riesgo se adapta al mercado."</p>
+ <p>"Lo de híbrido es la inicialización: en lugar de empezar μ<sub>k</sub> y σ<sub>k</sub> al azar, empiezan en lo que estimó el HMM, y el entrenamiento los afina. El HMM aporta el catálogo de regímenes; la LSTM aprende cuál aplica hoy."</p>
+ <p>"La NLL de validación sale más baja que la de entrenamiento, pero no es sobreajuste ni magia: la validación (2015-2017) fue muy tranquila y la NLL depende de la volatilidad. Una normal fija tiene la misma separación. Lo comparable es la mejora sobre esa normal, y es parecida en los dos tramos."</p>
+ </details>
+</div></section>
+
+<section class="band" id="protocolo"><div class="in">
+ <h2>Tres fases: elegir, comprobar y una prueba final que solo se mira una vez</h2>
+ <div class="tl" id="tl"></div>
+ <div class="legend"><span><i style="background:var(--ret);height:12px"></i>entrenamiento</span><span><i style="background:var(--s7);height:12px"></i>validación 2012-2017</span><span><i style="background:var(--s1);height:12px"></i>test 2018-2025</span><span><i style="background:var(--s2);height:12px"></i>año en curso 2026</span></div>
+ <p>Fase 1: entreno las tres redes hasta 2011 y elijo una con la validación 2012-2017, con una regla fijada antes de ver resultados (menor pinball relativo al GARCH-t). Fase 2: reentreno todo hasta 2017 y comparo en 2018-2025 (COVID-19 y 2022). Fase 3: reentreno hasta 2025 y evalúo 2026 una sola vez. Las fases 2 y 3 son <b>holdout</b>: datos que no intervienen en ninguna decisión.</p>
+ <p id="pickTxt"></p>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"En series temporales no se puede mezclar al azar: siempre se entrena con el pasado y se evalúa en el futuro. Elegir el mejor de varios modelos en validación da una nota optimista; por eso el test y 2026 son datos apartados que solo se usan para medir, nunca para decidir."</p>
+ </details>
+</div></section>
+
+<section class="band" id="resultados"><div class="in">
+ <h2 id="resTitle">Resultados en el test 2018-2025</h2>
+ <p id="resTxt"></p>
+ <div class="pill" role="group" aria-label="Nivel del VaR en resultados"><button data-r="0.05" aria-pressed="true">VaR 95 %</button><button data-r="0.01" aria-pressed="false">VaR 99 %</button></div>
+ <div class="grid2">
+  <div><h3>% de días con violación (línea roja = objetivo)</h3><div class="rows" id="rowsRate"></div></div>
+  <div><h3>Pinball relativo al GARCH-t (por debajo de 1 = mejor)</h3><div class="rows" id="rowsPin"></div></div>
+ </div>
+ <div class="scroll"><table id="tabTest"></table></div>
+ <p class="cap">Kupiec: ¿la tasa es compatible con α? Christoffersen: ¿las violaciones vienen en racha? En ambos, p &gt; 0,05 significa que no se rechaza el modelo.</p>
+ <h3>El VaR al 95 % día a día</h3>
+ <div class="pill" role="group" aria-label="Periodo"><button data-z="all" aria-pressed="true">2018-2025</button><button data-z="covid" aria-pressed="false">COVID-19</button><button data-z="2022" aria-pressed="false">2022</button></div>
+ <div class="legend" id="legVar"></div>
+ <div class="fig" id="chVar"></div>
+ <p class="cap">Gris: retorno diario. Las líneas son −VaR 95 % previsto con la información del día anterior; las cruces, violaciones de la red elegida.</p>
+ <h3>¿Es significativa la diferencia? Diebold-Mariano</h3>
+ <div class="scroll"><table id="tabDm"></table></div>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"Los métodos de ventana fija fallan en las crisis: la normal de 250 días tarda un año en enterarse de que algo cambió. Los modelos con memoria, GARCH y redes, siguen al mercado."</p>
+ <p id="guionRes"></p>
+ <p>"Frente al GARCH-t uso el test de Diebold-Mariano para ver si la diferencia es real o ruido. Si el p-valor es alto, lo honesto es decir que la red es competitiva con el GARCH, no superior. El GARCH tiene solo 5 parámetros y es un rival muy difícil, y el paper de Arimond no se compara con él."</p>
+ </details>
+</div></section>
+
+<section class="band" id="anio"><div class="in">
+ <h2>2026: la prueba con datos que ningún modelo ha visto</h2>
+ <div id="yearBox"></div>
+</div></section>
+
+<section class="band" id="calculadora"><div class="in">
+ <h2>Calculadora: ¿cuánto se podía perder un día de 2026?</h2>
+ <p>Elige un día de 2026. La web muestra el VaR que dio cada modelo para ese día (entrenado con datos hasta 2025 y con la información hasta el cierre anterior) y lo compara con lo que pasó de verdad.</p>
+ <div class="calc">
+  <label>Día de 2026<input type="date" id="cDate"></label>
+  <label>Capital (€)<input type="number" id="cCap" value="1000000" min="0" step="10000" inputmode="numeric"></label>
+  <div class="pill" role="group" aria-label="Atajos"><button id="cWorst" aria-pressed="false">Peor día de 2026</button><button id="cLast" aria-pressed="false">Último día con datos</button></div>
+ </div>
+ <div id="cOut"></div>
+ <div class="legend" id="cLeg"></div>
+ <div class="fig sm" id="chCalc"></div>
+</div></section>
+
+<section class="band" id="montecarlo"><div class="in">
+ <h2>El riesgo depende del estado del mercado</h2>
+ <p>Probabilidad de que el S&amp;P 500 caiga más de un 20 % en 21 sesiones, simulando 50.000-100.000 meses con cada generador. Los generadores sin memoria dan siempre la misma respuesta; los modelos con memoria la cambian según el punto de partida.</p>
+ <div class="scroll"><table id="tabMc"></table></div>
+ <details class="guion"><summary>Qué decir (guion)</summary>
+ <p>"La red también sirve para simular: sorteo un régimen con sus pesos, sorteo un retorno, lo meto en la ventana y repito, como en el paper. Desde la calma de 2017 la probabilidad de crash es mínima; desde el 16 de marzo de 2020 se dispara. El VaR no adivina la dirección: el mercado rebotó, pero el abanico de resultados posibles era enorme."</p>
+ </details>
+</div></section>
+
+<section class="band" id="conclusiones"><div class="in">
+ <h2>Conclusiones</h2>
+ <ol id="concl"></ol>
+ <h3>Limitaciones</h3>
+ <p>Un solo índice y datos diarios; regímenes normales (una mezcla de t podría ajustar mejor los extremos); 2026 tiene pocos días y los tests apenas pueden rechazar; el resultado de una red depende de la semilla (entreno 5 y elijo la mejor en validación interna); en producción habría que reentrenar periódicamente.</p>
+ <h3>Siguiente paso: llevarlo a producción</h3>
+ <p><b>FastAPI</b> para servir el modelo (una fecha → VaR), dentro de un contenedor <b>Docker</b>, y un DAG de <b>Airflow</b> que cada día descargue datos, cada mes reentrene, repita el backtest y publique el modelo solo si lo supera.</p>
+</div></section>
+
+<section class="band" id="chuleta"><div class="in">
+ <h2>Chuleta matemática</h2>
+ <div class="scroll"><table class="stack txt">
+ <thead><tr><th>Término</th><th>Fórmula</th><th>En una frase</th></tr></thead>
+ <tbody id="cheat"></tbody></table></div>
+</div></section>
+
+<section class="band" id="preguntas"><div class="in">
+ <h2>Preguntas que te puede hacer el profesor</h2>
+ <div id="qa"></div>
+ <p class="cap" id="foot"></p>
+</div></section>
+
+<script>
+const EMBED = /*__DATA__*/null;
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const nf = (v, d = 2) => v == null || isNaN(v) ? "–" : Number(v).toLocaleString("es-ES", {minimumFractionDigits: d, maximumFractionDigits: d});
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const COL = {"Histórico 250d": "--s7", "Normal 250d": "--s5", "GARCH(1,1)-t": "--s3", "LSTM-MDN": "--s4", "HMM-LSTM (paper)": "--s1", "HMM-LSTM-σ": "--s2"};
+const ORDEN = ["Histórico 250d", "Normal 250d", "GARCH(1,1)-t", "LSTM-MDN", "HMM-LSTM (paper)", "HMM-LSTM-σ"];
+const tdate = s => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+
+/* ---------- gráfico de líneas genérico (SVG a tamaño real, con cruceta y tooltip) ---------- */
+function chart(el, o) {
+  el.style.position = "relative";
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const tip = document.createElement("div"); tip.className = "tip";
+  el.append(s, tip);
+  const X = o.x.map(v => typeof v === "string" ? tdate(v) : v);
+  const draw = () => {
+    const W = el.clientWidth, H = el.clientHeight, narrow = W < 520;
+    const m = {l: narrow ? 40 : 52, r: 12, t: 10, b: 26};
+    let ys = []; o.series.forEach(se => se.y.forEach(v => { if (v != null && isFinite(v)) ys.push(v); }));
+    let y0 = o.yMin ?? Math.min(...ys), y1 = o.yMax ?? Math.max(...ys);
+    if (o.log) { y0 = Math.log(y0); y1 = Math.log(y1); }
+    const pad = (y1 - y0) * 0.05; if (o.yMin == null) y0 -= pad; if (o.yMax == null) y1 += pad;
+    const x0 = Math.min(...X), x1 = Math.max(...X);
+    const sx = v => m.l + (v - x0) / (x1 - x0 || 1) * (W - m.l - m.r);
+    const sy = v => { const t = o.log ? Math.log(v) : v; return m.t + (1 - (t - y0) / (y1 - y0 || 1)) * (H - m.t - m.b); };
+    let g = "";
+    (o.shade || []).forEach(([a, b]) => { const xa = sx(Math.max(tdate(a), x0)), xb = sx(Math.min(tdate(b), x1)); if (xb > xa) g += `<rect x="${xa}" y="${m.t}" width="${xb - xa}" height="${H - m.t - m.b}" fill="var(--shade)"/>`; });
+    (o.bands || []).forEach(([a, b]) => { g += `<rect x="${m.l}" y="${sy(b)}" width="${W - m.l - m.r}" height="${Math.max(0, sy(a) - sy(b))}" fill="var(--shade)"/>`; });
+    const nt = narrow ? 3 : 5; const ticks = [];
+    if (o.log) {
+      const a = Math.exp(y0), b = Math.exp(y1);
+      for (let e = Math.floor(Math.log10(a)); e <= Math.ceil(Math.log10(b)); e++) [1, 2, 5].forEach(k => { const v = k * 10 ** e; if (v >= a && v <= b) ticks.push(v); });
+    } else {
+      const raw = (y1 - y0) / nt, p10 = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map(k => k * p10).find(k => k >= raw);
+      for (let k = 0; k < 2 && ticks.length < 3; k++) {
+        const stp = st / (k ? 2.5 : 1); ticks.length = 0;
+        for (let v = Math.ceil(y0 / stp) * stp; v <= y1 + 1e-12; v += stp) ticks.push(Math.abs(v) < 1e-12 ? 0 : v);
+      }
+    }
+    ticks.forEach(v => { const y = sy(v); g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${m.l - 6}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${(o.yfmt || (v => nf(v, Math.abs(v) < 10 ? 1 : 0)))(v)}</text>`; });
+    if (o.zero && y0 < 0 && y1 > 0) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(0)}" y2="${sy(0)}" stroke="var(--muted)"/>`;
+    if (typeof o.x[0] === "string") {
+      const ya = new Date(x0).getUTCFullYear(), yb = new Date(x1).getUTCFullYear();
+      const step = Math.max(1, Math.ceil((yb - ya + 1) / (narrow ? 4 : 8)));
+      for (let y = ya; y <= yb; y += step) { const xv = Date.UTC(y, 0, 1); if (xv < x0) continue; g += `<text x="${sx(xv)}" y="${H - 6}" text-anchor="middle" font-size="12" fill="var(--muted)">${y}</text>`; }
+      if (yb === ya) { for (let mm = 0; mm < 12; mm += narrow ? 3 : 2) { const xv = Date.UTC(ya, mm, 1); if (xv >= x0) g += `<text x="${sx(xv)}" y="${H - 6}" text-anchor="middle" font-size="12" fill="var(--muted)">${["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"][mm]}</text>`; } }
+    } else {
+      const xs = o.xticks || [x0, (x0 + x1) / 2, x1];
+      xs.forEach(v => g += `<text x="${sx(v)}" y="${H - 6}" text-anchor="middle" font-size="12" fill="var(--muted)">${v}</text>`);
+    }
+    o.series.forEach(se => {
+      const col = `var(${se.c})`;
+      if (se.type === "area") {
+        let d = "", first = null, last = null;
+        se.y.forEach((v, i) => { if (v == null) return; const x = sx(X[i]); if (first == null) { first = x; d += `M${x},${sy(0)}`; } d += `L${x},${sy(v)}`; last = x; });
+        if (first != null) g += `<path d="${d}L${last},${sy(0)}Z" fill="${col}" fill-opacity=".28" stroke="none"/>`;
+      } else if (se.type === "bar") {
+        const bw = Math.max(1, (W - m.l - m.r) / X.length * 0.6);
+        se.y.forEach((v, i) => { if (v == null) return; const ya = sy(Math.max(0, v)), yb = sy(Math.min(0, v)); g += `<rect x="${sx(X[i]) - bw / 2}" y="${ya}" width="${bw}" height="${Math.max(1, yb - ya)}" fill="${col}"/>`; });
+      } else if (se.type === "dots") {
+        se.y.forEach((v, i) => { if (v == null) return; const x = sx(X[i]), y = sy(v); g += `<path d="M${x - 4},${y - 4}L${x + 4},${y + 4}M${x - 4},${y + 4}L${x + 4},${y - 4}" stroke="${col}" stroke-width="2"/>`; });
+      } else {
+        let d = "", pen = false;
+        se.y.forEach((v, i) => { if (v == null || !isFinite(v)) { pen = false; return; } d += (pen ? "L" : "M") + sx(X[i]).toFixed(1) + "," + sy(v).toFixed(1); pen = true; });
+        g += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${se.w || 2}" ${se.dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
+      }
+    });
+    g += `<line id="cx" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" stroke="var(--muted)" visibility="hidden"/>`;
+    s.innerHTML = g;
+    s.onmousemove = e => {
+      const r = s.getBoundingClientRect(), px = e.clientX - r.left; const xv = x0 + (px - m.l) / (W - m.l - m.r) * (x1 - x0);
+      let i = 0, best = Infinity; X.forEach((v, j) => { const d = Math.abs(v - xv); if (d < best) { best = d; i = j; } });
+      const cx = s.querySelector("#cx"); cx.setAttribute("x1", sx(X[i])); cx.setAttribute("x2", sx(X[i])); cx.setAttribute("visibility", "visible");
+      const lab = typeof o.x[0] === "string" ? o.x[i] : (o.xlab ? o.xlab(o.x[i]) : o.x[i]);
+      tip.innerHTML = `<b>${esc(lab)}</b><br>` + o.series.filter(se => se.name && se.y[i] != null).map(se => `${esc(se.name)}: ${(o.tfmt || (v => nf(v)))(se.y[i])}`).join("<br>");
+      tip.style.display = "block"; tip.style.left = Math.min(px + 12, W - tip.offsetWidth - 4) + "px"; tip.style.top = (m.t + 4) + "px";
+    };
+    s.onmouseleave = () => { tip.style.display = "none"; const cx = s.querySelector("#cx"); if (cx) cx.setAttribute("visibility", "hidden"); };
+  };
+  const ro = new ResizeObserver(draw); ro.observe(el);
+  return draw;
+}
+
+function rowsBars(el, items, target, max, fmt) {
+  el.innerHTML = items.map(it => `<div class="row${it.best ? " best" : ""}"><span>${esc(it.name)}</span><span class="track"><span class="bar" style="width:${Math.min(100, it.v / max * 100)}%"></span>${target != null ? `<span class="target" style="left:${target / max * 100}%"></span>` : ""}</span><span class="v">${fmt(it.v)}</span></div>`).join("");
+}
+
+/* ---------- densidades normal vs t para la sección del VaR ---------- */
+function lgamma(x) { const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5]; let y = x, t = x + 5.5; t -= (x + 0.5) * Math.log(t); let s = 1.000000000190015; for (const ci of c) s += ci / ++y; return -t + Math.log(2.5066282746310005 * s / x); }
+
+function init(D) {
+  const M = D.meta, best = M.elegido, T = D.test.tabla;
+  const row = (tab, mod, a) => tab.find(r => r.Modelo === mod && Math.abs(r["α"] - a) < 1e-9);
+  const tb = row(T, best, 0.05);
+
+  /* portada */
+  $("#heroNum").textContent = nf(tb["Tasa (%)"]) + " %";
+  $("#heroTxt").innerHTML = `de los días de 2018-2025 la pérdida real superó al VaR&nbsp;95&nbsp;% de la red elegida, <b>${esc(best)}</b> (objetivo: 5&nbsp;%; GARCH-t: ${nf(row(T, "GARCH(1,1)-t", 0.05)["Tasa (%)"])}&nbsp;%; normal 250 días: ${nf(row(T, "Normal 250d", 0.05)["Tasa (%)"])}&nbsp;%).`;
+  const crises = Object.entries(D.crisis);
+  chart($("#chPrice"), {x: D.precio_semanal.fechas, series: [{name: "S&P 500", y: D.precio_semanal.cierre, c: "--ink", w: 1.6}], log: true, shade: crises.map(([, v]) => v), yfmt: v => nf(v, 0), tfmt: v => nf(v, 0)});
+  $("#capPrice").textContent = `Cierre semanal del índice ${M.ticker}, ${M.primer_dato} → ${M.ultimo_dato} (${M.sesiones.toLocaleString("es-ES")} sesiones). Crisis sombreadas: ${crises.map(([k]) => k).join(", ")}.`;
+
+  /* densidades */
+  const nu = D.garch.params.nu, sc = Math.sqrt((nu - 2) / nu);
+  const pdfT = x => Math.exp(lgamma((nu + 1) / 2) - lgamma(nu / 2) - 0.5 * Math.log(nu * Math.PI) - (nu + 1) / 2 * Math.log(1 + (x / sc) ** 2 / nu)) / sc;
+  const pdfN = x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI);
+  const xs = []; for (let x = -6; x <= 4.001; x += 0.02) xs.push(+x.toFixed(2));
+  const quant = (pdf, a) => { let c = 0; for (let i = 1; i < xs.length; i++) { c += (pdf(xs[i]) + pdf(xs[i - 1])) / 2 * 0.02; if (c >= a) return xs[i]; } };
+  const dens = a => {
+    const qn = quant(pdfN, a), qt = quant(pdfT, a);
+    $("#chDens").innerHTML = "";
+    chart($("#chDens"), {x: xs, series: [
+      {name: "cola t", y: xs.map(x => x <= qt ? pdfT(x) : null), c: "--bad", type: "area"},
+      {name: "Normal", y: xs.map(pdfN), c: "--ink"}, {name: "t de Student", y: xs.map(pdfT), c: "--s2"}],
+      yMin: 0, xticks: [-6, -4, -2, 0, 2, 4], xlab: v => v + " σ", tfmt: v => nf(v, 3), yfmt: v => nf(v, 1)});
+    $("#capDens").textContent = `Con la misma varianza, el ${a * 100} % peor empieza en ${nf(qn)} σ con una normal y en ${nf(qt)} σ con una t de ν = ${nf(nu, 1)} (la del GARCH-t). Esa diferencia es capital que falta o sobra.`;
+  };
+  dens(0.05);
+  document.querySelectorAll("[data-a]").forEach(b => b.onclick = () => { document.querySelectorAll("[data-a]").forEach(x => x.setAttribute("aria-pressed", x === b)); dens(+b.dataset.a); });
+
+  /* datos */
+  const E = D.eda;
+  $("#txtDatos").innerHTML = `Volatilidad anual media del ${nf(E.vol_anual, 1)} %, asimetría ${nf(E.asimetria)} y curtosis en exceso de ${nf(E.curtosis, 1)} (una normal tiene 0). El peor día fue el ${E.peor_fecha} (${nf(E.peor_dia)} %).`;
+  $("#kExt").textContent = `${E.extremos_obs} días vs ${nf(E.extremos_esp, 1)}`;
+  $("#kExtTxt").textContent = "días con un movimiento de más de 4 desviaciones típicas: observados frente a los que permitiría una normal.";
+  $("#kNu").textContent = `ν = ${nf(E.nu_mv)}`;
+  $("#kNuTxt").innerHTML = `por máxima verosimilitud (${nf(E.nu_mom)} por momentos, ν = 4 + 6/κ). Tras descontar la volatilidad cambiante con el GARCH, la curtosis baja de ${nf(D.garch.curtosis_bruta, 1)} a ${nf(D.garch.curtosis_residuos, 1)} y ν sube a ${nf(D.garch.nu_residuos, 1)}.`;
+  const lags = E.acf_r.map((_, i) => i + 1), bd = 1.96 / Math.sqrt(M.sesiones);
+  chart($("#chAcf"), {x: lags, series: [{name: "r", y: E.acf_r, c: "--muted", type: "bar"}, {name: "|r|", y: E.acf_abs, c: "--s1"}], bands: [[-bd, bd]], zero: true, xticks: [1, 20, 40, 60], xlab: v => `desfase ${v} días`, yfmt: v => nf(v, 2), tfmt: v => nf(v, 3)});
+  const ck = Object.keys(E.corr_lag), lg = E.corr_lag[ck[0]].map((_, i) => i);
+  chart($("#chCorr"), {x: lg, series: [{name: ck[0], y: E.corr_lag[ck[0]], c: "--muted"}, {name: ck[1], y: E.corr_lag[ck[1]], c: "--s1"}, {name: ck[2], y: E.corr_lag[ck[2]], c: "--s5"}], zero: true, xticks: [0, 10, 20, 29], xlab: v => `j = ${v}`, yfmt: v => nf(v, 2), tfmt: v => nf(v, 3)});
+
+  /* herramientas */
+  const G = D.garch.params, H = D.hmm;
+  $("#tNu").textContent = `En nuestros datos ν = ${nf(E.nu_mv)}: colas muy gruesas.`;
+  $("#tGarch").textContent = `Estimado hasta 2017: a = ${nf(G.a, 3)} (reacción), b = ${nf(G.b, 3)} (inercia), a + b = ${nf(G.a + G.b, 3)}, ν = ${nf(G.nu, 1)}.`;
+  const dur = H.A.map((r, k) => 1 / (1 - r[k]));
+  $("#tHmm").textContent = `Calma: μ = ${nf(H.mu[0], 3)} %, σ = ${nf(H.sigma[0])} % diario (dura ~${nf(dur[0], 0)} días). Turbulento: μ = ${nf(H.mu[1], 3)} %, σ = ${nf(H.sigma[1])} % (~${nf(dur[1], 0)} días). ${nf(H.pct_turbulento, 0)} % de los días en turbulencia.`;
+
+  /* modelo: curva e importancia */
+  const C = D.demo, ep = C.curva_train.map((_, i) => i + 1);
+  chart($("#chCurve"), {x: ep, series: [{name: "entrenamiento", y: C.curva_train.map(v => C.base_train - v), c: "--s1"}, {name: "validación", y: C.curva_val.map(v => C.base_val - v), c: "--s2"}], xticks: [1, Math.round(ep.length / 2), ep.length], xlab: v => `época ${v}`, yfmt: v => nf(v, 2), tfmt: v => nf(v, 3)});
+  const be = C.mejor_epoca;
+  $("#capCurve").textContent = `Mejora de la NLL del HMM-LSTM (paper) sobre una normal fija en los mismos datos (mayor = mejor). Sin restar la referencia, la NLL es ${nf(C.curva_train[be], 3)} en entrenamiento y ${nf(C.curva_val[be], 3)} en validación; la normal fija tiene la misma separación (${nf(C.base_train, 3)} y ${nf(C.base_val, 3)}), porque la validación (2015-2017) fue mucho más tranquila.`;
+  const imp = Object.entries(C.importancia).sort((a, b) => b[1] - a[1]), mx = Math.max(...imp.map(x => x[1])) * 1.1;
+  rowsBars($("#rowsImp"), imp.map(([k, v]) => ({name: k, v})), null, mx, v => "+" + nf(v, 3));
+
+  /* protocolo */
+  const years = []; for (let y = 1990; y <= 2026; y++) years.push(y);
+  $("#tl").innerHTML = years.map(y => `<span title="${y}" style="background:var(${y >= 2026 ? "--s2" : y >= 2018 ? "--s1" : y >= 2012 ? "--s7" : "--ret"})"></span>`).join("");
+  const R = D.validacion.ratio;
+  $("#pickTxt").innerHTML = `Resultado de la fase 1 (pinball medio relativo al GARCH-t en 2012-2017): ${R.filter(r => ["LSTM-MDN", "HMM-LSTM (paper)", "HMM-LSTM-σ"].includes(r.Modelo)).map(r => `${esc(r.Modelo)} ${nf(r.Media, 3)}`).join(" · ")}. Elegida: <b>${esc(best)}</b>.`;
+
+  /* resultados */
+  const res = a => {
+    const rs = ORDEN.map(mm => row(T, mm, a)), g = row(T, "GARCH(1,1)-t", a);
+    rowsBars($("#rowsRate"), rs.map(r => ({name: r.Modelo, v: r["Tasa (%)"], best: r.Modelo === best})), a * 100, Math.max(...rs.map(r => r["Tasa (%)"]), a * 100) * 1.25, v => nf(v) + " %");
+    rowsBars($("#rowsPin"), rs.map(r => ({name: r.Modelo, v: r.Pinball / g.Pinball, best: r.Modelo === best})), 1, Math.max(...rs.map(r => r.Pinball / g.Pinball)) * 1.1, v => nf(v, 3));
+    $("#tabTest").innerHTML = `<thead><tr><th>Modelo</th><th>Violaciones</th><th>Tasa</th><th>Kupiec p</th><th>Christoffersen p</th><th>Pinball</th><th>VaR medio</th><th>Ratio ES</th></tr></thead><tbody>` +
+      rs.map(r => `<tr class="${r.Modelo === best ? "best" : ""}"><td>${esc(r.Modelo)}</td><td>${r.Violaciones}</td><td>${nf(r["Tasa (%)"])} %</td><td>${nf(r["Kupiec p"], 3)}</td><td>${nf(r["Christoffersen p"], 3)}</td><td>${nf(r.Pinball, 4)}</td><td>${nf(r["VaR medio (%)"])} %</td><td>${nf(r["Ratio ES"])}</td></tr>`).join("") + "</tbody>";
+  };
+  res(0.05);
+  document.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { document.querySelectorAll("[data-r]").forEach(x => x.setAttribute("aria-pressed", x === b)); res(+b.dataset.r); });
+  const dm = D.test.dm, dg = dm.find(r => r["Comparación"] === `${best}  vs  GARCH(1,1)-t`);
+  const verd = (d, p) => p < 0.05 ? (d < 0 ? "mejora significativa" : "empeora de forma significativa") : "empate técnico";
+  $("#resTxt").innerHTML = `Entrenando con datos hasta 2017. Frente al GARCH-t, ${esc(best)}: VaR 95 % ${verd(dg["Dif. pinball VaR 95%"], dg["p-valor VaR 95%"])} (p = ${nf(dg["p-valor VaR 95%"])}); VaR 99 % ${verd(dg["Dif. pinball VaR 99%"], dg["p-valor VaR 99%"])} (p = ${nf(dg["p-valor VaR 99%"])}).`;
+  $("#tabDm").innerHTML = `<thead><tr><th>Comparación</th><th>Dif. pinball 95 %</th><th>p 95 %</th><th>Dif. pinball 99 %</th><th>p 99 %</th><th>Lectura (95 %)</th></tr></thead><tbody>` +
+    dm.map(r => `<tr><td>${esc(r["Comparación"].replace("  vs  ", " vs "))}</td><td>${nf(r["Dif. pinball VaR 95%"], 4)}</td><td>${nf(r["p-valor VaR 95%"], 3)}</td><td>${nf(r["Dif. pinball VaR 99%"], 4)}</td><td>${nf(r["p-valor VaR 99%"], 3)}</td><td>${verd(r["Dif. pinball VaR 95%"], r["p-valor VaR 95%"])}</td></tr>`).join("") + "</tbody>";
+  $("#guionRes").textContent = `En tus resultados: ${best} viola el VaR 95 % un ${nf(tb["Tasa (%)"])} % de los días frente al ${nf(row(T, "GARCH(1,1)-t", 0.05)["Tasa (%)"])} % del GARCH-t, y Diebold-Mariano da ${verd(dg["Dif. pinball VaR 95%"], dg["p-valor VaR 95%"])} al 95 % (p = ${nf(dg["p-valor VaR 95%"], 3)}) y ${verd(dg["Dif. pinball VaR 99%"], dg["p-valor VaR 99%"])} al 99 % (p = ${nf(dg["p-valor VaR 99%"], 3)}).`;
+  const S = D.test.serie, mods = [best, "GARCH(1,1)-t", "Normal 250d"];
+  $("#legVar").innerHTML = `<span><i style="background:var(--ret);height:8px"></i>retorno diario</span>` + mods.map(mm => `<span><i style="background:var(${COL[mm]})"></i>${esc(mm)}</span>`).join("") + `<span><b>×</b> violación de ${esc(best)}</span>`;
+  const zoom = z => {
+    const rng = {all: ["2018-01-01", "2026-01-01"], covid: ["2020-01-15", "2020-06-30"], "2022": ["2022-01-01", "2022-12-31"]}[z];
+    const idx = S.fechas.map((f, i) => f >= rng[0] && f <= rng[1] ? i : -1).filter(i => i >= 0);
+    const pick = arr => idx.map(i => arr[i]);
+    const q = S[best].q05;
+    $("#chVar").innerHTML = "";
+    chart($("#chVar"), {x: pick(S.fechas), series: [
+      {name: "retorno", y: pick(S.ret), c: "--ret", type: "bar"},
+      ...mods.map(mm => ({name: mm, y: pick(S[mm].q05), c: COL[mm], w: mm === best ? 2 : 1.4})),
+      {name: "violación", y: idx.map(i => S.ret[i] < q[i] ? S.ret[i] : null), c: "--ink", type: "dots"}],
+      zero: true, yfmt: v => nf(v, Number.isInteger(v) ? 0 : 1) + " %", tfmt: v => nf(v) + " %"});
+  };
+  zoom("all");
+  document.querySelectorAll("[data-z]").forEach(b => b.onclick = () => { document.querySelectorAll("[data-z]").forEach(x => x.setAttribute("aria-pressed", x === b)); zoom(b.dataset.z); });
+
+  /* 2026 */
+  if (D.year) {
+    const Y = D.year.tabla, ys = ORDEN.map(mm => row(Y, mm, 0.05)), ys1 = ORDEN.map(mm => row(Y, mm, 0.01));
+    const n = ys[0]["Días"];
+    $("#yearBox").innerHTML = `<p>Modelos reentrenados con datos hasta ${esc(M.fin_entrenamiento_final)} y evaluados una sola vez en ${n} sesiones de 2026. Con tan pocos días se esperan ~${nf(n * 0.05, 0)} violaciones al 95 % y ~${nf(n * 0.01, 0)} al 99 %: es una comprobación de cordura, no una prueba concluyente.</p>
+      <div class="scroll"><table><thead><tr><th>Modelo</th><th>Viol. 95 %</th><th>Tasa 95 %</th><th>Kupiec p</th><th>Pinball 95 %</th><th>Viol. 99 %</th><th>Tasa 99 %</th><th>Pinball 99 %</th></tr></thead><tbody>` +
+      ys.map((r, i) => `<tr class="${r.Modelo === best ? "best" : ""}"><td>${esc(r.Modelo)}</td><td>${r.Violaciones}</td><td>${nf(r["Tasa (%)"])} %</td><td>${nf(r["Kupiec p"], 3)}</td><td>${nf(r.Pinball, 4)}</td><td>${ys1[i].Violaciones}</td><td>${nf(ys1[i]["Tasa (%)"])} %</td><td>${nf(ys1[i].Pinball, 4)}</td></tr>`).join("") + `</tbody></table></div>
+      <div class="legend"><span><i style="background:var(--ret);height:8px"></i>retorno diario</span><span><i style="background:var(${COL[best]})"></i>−VaR 95 % ${esc(best)}</span><span><i style="background:var(--bad)"></i>−VaR 99 % ${esc(best)}</span><span><i style="background:var(--s3)"></i>−VaR 95 % GARCH-t</span></div><div class="fig" id="chYear"></div>`;
+    const SY = D.year.serie;
+    chart($("#chYear"), {x: SY.fechas, series: [{name: "retorno", y: SY.ret, c: "--ret", type: "bar"}, {name: "VaR 95 %", y: SY[best].q05, c: COL[best]}, {name: "VaR 99 %", y: SY[best].q01, c: "--bad"}, {name: "GARCH-t 95 %", y: SY["GARCH(1,1)-t"].q05, c: "--s3", w: 1.3}], zero: true, yfmt: v => nf(v, Number.isInteger(v) ? 0 : 1) + " %", tfmt: v => nf(v) + " %"});
+  } else {
+    $("#yearBox").innerHTML = `<p class="warn">Esta versión de la web se generó sin datos de 2026. Ejecuta el notebook con <code>REFRESH = True</code> para descargarlos; la web se regenera sola en <code>presentacion/index.html</code>.</p>`;
+  }
+
+
+  /* calculadora 2026 */
+  if (D.year) {
+    const SY = D.year.serie, F = SY.fechas, n = F.length;
+    const cd = $("#cDate"), cc = $("#cCap");
+    cd.min = F[0]; cd.max = F[n - 1]; cd.value = F[n - 1];
+    const eur = v => Number(v).toLocaleString("es-ES", {maximumFractionDigits: 0}) + " €";
+    $("#cLeg").innerHTML = `<span><i style="background:var(--ret);height:8px"></i>retorno diario 2026</span><span><i style="background:var(${COL[best]})"></i>−VaR 95 % ${esc(best)}</span><span><i style="background:var(--shade);height:12px"></i>día elegido</span>`;
+    const calc = () => {
+      let i = F.findIndex(f => f >= cd.value); if (i < 0) i = n - 1;
+      const cap = Math.max(0, +cc.value || 0), r = SY.ret[i];
+      const prev = i > 0 ? F[i - 1] : M.fin_entrenamiento_final;
+      const q5 = SY[best].q05[i], q1 = SY[best].q01[i];
+      const perd = q => cap * (1 - Math.exp(q / 100));
+      const v5 = r < q5, v1 = r < q1;
+      $("#cOut").innerHTML = `<div class="res"><div class="field">
+          <div>Sesión del ${esc(F[i])}${F[i] !== cd.value ? " (primera sesión desde la fecha elegida)" : ""} · información hasta el ${esc(prev)}</div>
+          <div class="k">${nf(-q5)}&nbsp;%</div>
+          <div><b>${eur(perd(q5))}</b> de ${eur(cap)} · VaR 95 % de ${esc(best)}: solo 1 de cada 20 días se perdería más. Al 99 %: ${nf(-q1)}&nbsp;% (${eur(perd(q1))}).</div>
+          <p style="margin:.8em 0 0">Lo que pasó: <b>${r >= 0 ? "+" : ""}${nf(r)}&nbsp;%</b> (${r >= 0 ? "ganancia" : "pérdida"} de ${eur(Math.abs(cap * (Math.exp(r / 100) - 1)))}). ${v1 ? '<span class="no">Violación del VaR 95 % y del 99 %.</span>' : v5 ? '<span class="no">Violación del VaR 95 % (no del 99 %).</span>' : '<span class="ok">Sin violación.</span>'}</p>
+        </div>
+        <div class="scroll"><table><thead><tr><th>Modelo</th><th>VaR 95 %</th><th>Pérdida 95 %</th><th>VaR 99 %</th><th>¿Violación?</th></tr></thead><tbody>` +
+        ORDEN.map(mm => { const a = SY[mm].q05[i], b = SY[mm].q01[i]; return `<tr class="${mm === best ? "best" : ""}"><td>${esc(mm)}</td><td>${nf(-a)} %</td><td>${eur(perd(a))}</td><td>${nf(-b)} %</td><td>${r < b ? "95 % y 99 %" : r < a ? "95 %" : "no"}</td></tr>`; }).join("") +
+        `</tbody></table></div></div>`;
+      $("#chCalc").innerHTML = "";
+      chart($("#chCalc"), {x: F, series: [{name: "retorno", y: SY.ret, c: "--ret", type: "bar"}, {name: "VaR 95 %", y: SY[best].q05, c: COL[best]}],
+        shade: [[F[Math.max(0, i - 1)], F[Math.min(n - 1, i + 1)]]], zero: true, yfmt: v => nf(v, Number.isInteger(v) ? 0 : 1) + " %", tfmt: v => nf(v) + " %"});
+    };
+    cd.oninput = calc; cc.oninput = calc;
+    $("#cLast").onclick = () => { cd.value = F[n - 1]; calc(); };
+    $("#cWorst").onclick = () => { let w = 0; SY.ret.forEach((v, j) => { if (v < SY.ret[w]) w = j; }); cd.value = F[w]; calc(); };
+    calc();
+  } else {
+    $("#calculadora .in").insertAdjacentHTML("beforeend", '<p class="warn">La calculadora necesita los datos de 2026: ejecuta el notebook con REFRESH = True.</p>');
+  }
+  /* Monte Carlo */
+  const mc = D.montecarlo;
+  $("#tabMc").innerHTML = `<thead><tr><th>Generador</th><th>P(caída &gt; 20 % en 21 d)</th><th>P(caída &gt; 10 % en 21 d)</th><th>VaR 99 % 1 día</th><th>ES 99 % 1 día</th></tr></thead><tbody>` +
+    mc.map(r => `<tr><td>${esc(r.index)}</td><td>${nf(r["P(caída > 20 % en 21d) (%)"], 3)} %</td><td>${nf(r["P(caída > 10 % en 21d) (%)"], 2)} %</td><td>${nf(r["VaR 99 % a 1 día (%)"])} %</td><td>${nf(r["ES 99 % a 1 día (%)"])} %</td></tr>`).join("") + "</tbody>";
+
+  /* conclusiones */
+  const gT = row(T, "GARCH(1,1)-t", 0.05), nT = row(T, "Normal 250d", 0.05);
+  const dpaper = dm.find(r => r["Comparación"] === "HMM-LSTM (paper)  vs  LSTM-MDN") || dm.find(r => r["Comparación"] === `${best}  vs  LSTM-MDN`);
+  $("#concl").innerHTML = [
+    `Los retornos del S&amp;P 500 tienen colas gruesas (curtosis ${nf(E.curtosis, 1)}) y una volatilidad con memoria; la mayor parte de las colas se explica porque la volatilidad cambia.`,
+    `Los métodos de ventana fija fallan en las crisis (Normal 250d: ${nf(nT["Tasa (%)"])} % de violaciones al 95 % en el test y Christoffersen p = ${nf(nT["Christoffersen p"], 3)}: las violaciones vienen en racha).`,
+    `La red elegida en validación, ${esc(best)}, viola el VaR 95 % un ${nf(tb["Tasa (%)"])} % de los días (Kupiec p = ${nf(tb["Kupiec p"], 3)}) frente al ${nf(gT["Tasa (%)"])} % del GARCH-t. Diebold-Mariano: ${verd(dg["Dif. pinball VaR 95%"], dg["p-valor VaR 95%"])} con el GARCH-t al 95 % (p = ${nf(dg["p-valor VaR 95%"])}).`,
+    dpaper ? `¿Aporta el HMM? ${esc(dpaper["Comparación"].replace("  vs  ", " frente a "))}: ${verd(dpaper["Dif. pinball VaR 95%"], dpaper["p-valor VaR 95%"])} al 95 % (p = ${nf(dpaper["p-valor VaR 95%"])}).` : "",
+    `No todo lo del paper se traslada tal cual: comparar el modelo del paper con la red sin HMM y con la variante dice qué ingredientes ayudan con estos datos.`,
+    `Una validación honesta importa tanto como el modelo: la red se eligió antes de ver el test y 2026 se evaluó una sola vez.`
+  ].filter(Boolean).map(t => `<li>${t}</li>`).join("");
+
+  /* chuleta */
+  const cheat = [
+    ["Retorno logarítmico", "\\(r_t=100\\ln(P_t/P_{t-1})\\)", "Variación de cierre a cierre, en %; se puede sumar entre días."],
+    ["VaR", "\\(\\text{VaR}_{1-\\alpha}=-q_\\alpha\\)", "Pérdida que solo se supera una fracción α de los días."],
+    ["Expected Shortfall", "\\(\\text{ES}=-\\mathbb E[r\\mid r\\lt q_\\alpha]\\)", "Pérdida media cuando se supera el VaR."],
+    ["Curtosis en exceso", "\\(\\kappa=\\mathbb E[(r-\\mu)^4]/\\sigma^4-3\\)", "Grosor de las colas; 0 en una normal."],
+    ["ν de la t (momentos)", "\\(\\nu=4+6/\\kappa\\)", "Alternativa rápida a la máxima verosimilitud."],
+    ["Máxima verosimilitud", "\\(\\hat\\theta=\\arg\\max_\\theta\\sum_t\\ln f(r_t;\\theta)\\)", "Parámetros que hacen más probables los datos."],
+    ["Autocorrelación", "\\(\\rho(k)=\\frac{\\sum_t(x_t-\\bar x)(x_{t+k}-\\bar x)}{\\sum_t(x_t-\\bar x)^2}\\)", "Memoria de una serie a k días."],
+    ["GARCH(1,1)", "\\(\\sigma_t^2=\\omega+a\\varepsilon_{t-1}^2+b\\sigma_{t-1}^2\\)", "Volatilidad que reacciona y persiste."],
+    ["Vida media de un shock", "\\(\\ln 0{,}5/\\ln(a+b)\\)", "Días hasta que se disipa la mitad de un aumento de volatilidad."],
+    ["HMM: duración de un régimen", "\\(1/(1-A_{kk})\\)", "Días que dura de media el régimen k."],
+    ["Mezcla de normales", "\\(p(r)=\\sum_k\\varphi_k\\mathcal N(r\\mid\\mu_k,\\sigma_k^2)\\)", "Distribución de la red: pesos que cambian cada día."],
+    ["Softmax", "\\(\\varphi_k=e^{z_k}/\\sum_j e^{z_j}\\)", "Convierte salidas de la red en probabilidades que suman 1."],
+    ["NLL (pérdida de la red)", "\\(-\\frac1m\\sum_j\\ln p(r_{t+j})\\)", "Menor = los datos reales eran más probables según el modelo."],
+    ["Puertas de la LSTM", "\\(c_t=f_t\\odot c_{t-1}+i_t\\odot g_t\\)", "Olvidar un poco y escribir un poco en la memoria."],
+    ["Pinball", "\\(\\alpha(r-q)^+ +(1-\\alpha)(q-r)^+\\)", "Error de un cuantil; mínimo en el cuantil verdadero."],
+    ["Kupiec", "\\(-2\\ln\\frac{(1-\\alpha)^{n-x}\\alpha^x}{(1-\\hat p)^{n-x}\\hat p^x}\\sim\\chi^2_1\\)", "¿La tasa de violaciones es compatible con α?"],
+    ["Christoffersen", "\\(P(I_t=1\\mid I_{t-1}=1)=P(I_t=1\\mid I_{t-1}=0)\\)", "¿Las violaciones son independientes?"],
+    ["Diebold-Mariano", "\\(\\bar d/\\sqrt{\\widehat{\\mathrm{Var}}(\\bar d)}\\sim\\mathcal N(0,1)\\)", "¿Un modelo pierde menos que otro de forma significativa?"],
+    ["Error de Monte Carlo", "\\(\\propto 1/\\sqrt N\\)", "100 veces más simulaciones = una cifra decimal más."]];
+  $("#cheat").innerHTML = cheat.map(([a, b, c]) => `<tr><td>${a}</td><td style="text-align:left;white-space:normal">${b}</td><td style="text-align:left;white-space:normal">${c}</td></tr>`).join("");
+
+  /* preguntas */
+  const qa = [
+    ["¿Por qué la NLL de validación es menor que la de entrenamiento?", `Porque la NLL depende de la volatilidad del periodo: para una normal vale ½ ln(2πσ²) + ½. La validación interna (2015-2017) fue muy tranquila y el entrenamiento incluye 2008. Una normal fija muestra la misma separación (${nf(C.base_train, 3)} frente a ${nf(C.base_val, 3)}); lo comparable es la mejora sobre esa referencia, y es parecida en los dos tramos.`],
+    ["¿Por qué entrenar con los 5 días siguientes si el VaR es a 1 día?", "Un solo retorno es una señal muy ruidosa del régimen: el error al estimar una varianza con m datos es 2σ⁴/m, así que con 5 días es 5 veces menor. Los regímenes duran semanas, así que el de t+1 y el de t+5 suelen coincidir. Es la elección de Arimond et al. (lookahead), que observan un entrenamiento más estable."],
+    ["¿Qué son μ_k y σ_k y qué significa inicializar con el HMM?", "La media y la volatilidad diarias de cada régimen. En la red son parámetros entrenables, iguales todos los días; la red solo decide los pesos φ_k. Inicializar con el HMM es empezar en las estimaciones de Baum-Welch en lugar de al azar; el entrenamiento las afina."],
+    ["¿Por qué los pesos de régimen suman 1?", "Porque salen de una softmax: son la probabilidad de que el retorno de mañana venga de cada régimen (ley de la probabilidad total: p(r) = Σ P(S=k) p(r | S=k))."],
+    ["¿Qué es un dato de holdout?", "Datos apartados que no intervienen en ninguna decisión (entrenar, parar, elegir modelo) y se evalúan una sola vez. La validación sí se usa para decidir, y al elegir el mejor de varios su nota sale optimista; por eso hace falta el test 2018-2025 y 2026."],
+    ["¿Cómo se calculan los grados de libertad de la t?", `Por máxima verosimilitud: se maximiza Σ ln f(r_t; ν, m, s) con un optimizador numérico (scipy.stats.t.fit). Con los retornos brutos sale ν = ${nf(E.nu_mv)}; por momentos, ν = 4 + 6/κ = ${nf(E.nu_mom)}. En el GARCH-t, ν se estima junto con ω, a, b sobre los residuos estandarizados y sale ${nf(G.nu, 1)}.`],
+    ["¿Por qué es tan importante el GARCH?", "Es el rival de referencia (Qiu et al., 2024); Arimond et al. no se comparan con él. Sus métricas en los mismos días dan sentido a las de la red, y sus parámetros cuantifican los hechos del EDA (reacción, memoria y colas)."],
+    ["¿Por qué Spearman y no Pearson?", "Con colas tan gruesas, la correlación de Pearson la dominan unos pocos días extremos; Spearman trabaja con rangos y es robusta a esos valores."],
+    ["¿Qué diferencia hay entre la red del paper y la variante σ?", "Tres cosas: 3 regímenes en vez de 2, sin la pérdida equilibrada y un factor de volatilidad e^{s_t} que la red aprende cada día y multiplica a todas las σ_k. Lo demás es idéntico."],
+    ["¿Por qué PyTorch y no scikit-learn?", "La red tiene una salida que es una distribución (pesos de una mezcla) y una pérdida propia (NLL de la mezcla); hace falta diferenciación automática (autograd). scikit-learn se usa para el StandardScaler, la pinball loss y joblib."]];
+  $("#qa").innerHTML = qa.map(([q, a]) => `<details class="qa"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("");
+  if (String(M.torch).includes("espejo")) { const n = document.createElement("p"); n.className = "by"; n.textContent = "Vista previa: números de una ejecución de prueba con datos 2005-2025. Los definitivos (1990-2026, PyTorch) salen al ejecutar el notebook."; $(".hero .field").append(n); }
+  $("#foot").textContent = `Datos: ${M.ticker} ${M.primer_dato} → ${M.ultimo_dato}. Resultados generados por el notebook el ${M.generado} (PyTorch ${M.torch}).`;
+
+  if (window.MathJax && MathJax.typesetPromise) MathJax.typesetPromise();
+}
+
+(EMBED ? Promise.resolve(EMBED) : fetch("data.json").then(r => r.json()))
+  .then(init)
+  .catch(e => { $("#heroTxt").textContent = "No se pudieron cargar los resultados (" + e.message + ")."; });
+}
+</script>
+<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js"></script>
+</body>
+</html>

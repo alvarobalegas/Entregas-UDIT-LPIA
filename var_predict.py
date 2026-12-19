@@ -1,153 +1,167 @@
 """
-var_predict.py — VaR 95 % a 1 día del SPY con el modelo Quantile GBM entrenado en el notebook.
+var_predict.py · VaR a 1 día del S&P 500 con el modelo HMM-LSTM (PyTorch) entrenado en el notebook.
 
-Uso:
-    python var_predict.py [FECHA] [CAPITAL]
+Uso (desde la carpeta de la entrega):
+    python var_predict.py 2026-11-30              -> VaR para la sesión siguiente al 30-nov-2026
+    python var_predict.py 2026-11-30 1000000      -> además, la pérdida en euros para un capital de 1.000.000
+    python var_predict.py                         -> usa la última fecha disponible en data/gspc.csv
 
-    python var_predict.py 2020-03-16            -> VaR al cierre del 16-mar-2020, cartera de 100.000 €
-    python var_predict.py 2020-03-16 250000     -> misma fecha, cartera de 250.000 €
-    python var_predict.py                       -> última sesión disponible en el CSV
-
-Para la fecha indicada (o la sesión hábil anterior, si es festivo o fin de semana) se calculan
-las features con la información disponible al cierre de ese día y se predice el cuantil del 5 %
-del retorno del día siguiente.
+Necesita models/var_hmm_lstm.pt, models/var_config.pkl y data/gspc.csv (los genera el notebook).
 """
-
 import os
 import sys
 
 import joblib
 import numpy as np
 import pandas as pd
+import torch
+import torch.nn as nn
 from scipy import stats
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CSV_PATH = os.path.join(BASE_DIR, "data", "spy.csv")
-MODEL_PATH = os.path.join(BASE_DIR, "models", "var_gbm.pkl")
-DEFAULT_CAPITAL = 100_000.0
+WEIGHTS_PATH = os.path.join("models", "var_hmm_lstm.pt")
+CONFIG_PATH = os.path.join("models", "var_config.pkl")
+DATA_PATH = os.path.join("data", "gspc.csv")
 
 
-# -----------------------------------------------------------------------------
-# Features: MISMA función que en el notebook (sección 3.4)
-# -----------------------------------------------------------------------------
-def build_features(prices):
-    df = pd.DataFrame(index=prices.index)
-    close, volume = prices["Close"], prices["Volume"]
-    r = np.log(close).diff()
+# ---------------------------------------------------------------- 1. La red (misma clase que en el notebook)
+class MixtureLSTM(nn.Module):
+    def __init__(self, n_in=2, hidden=8, n_regimes=2, vol_scale=False):
+        super().__init__()
+        self.K, self.vol_scale = n_regimes, vol_scale
+        self.lstm = nn.LSTM(input_size=n_in, hidden_size=hidden, batch_first=True)
+        self.head = nn.Linear(hidden, n_regimes)
+        self.scale = nn.Linear(hidden, 1) if vol_scale else None
+        self.mu_k = nn.Parameter(torch.zeros(n_regimes))
+        self.log_sigma_k = nn.Parameter(torch.zeros(n_regimes))
 
-    df["ret"] = r
-    df["ret_1d"] = r
-    df["ret_5d"] = r.rolling(5).sum()
-    df["vol_5d"] = r.rolling(5).std()
-    df["vol_20d"] = r.rolling(20).std()
-    df["vol_60d"] = r.rolling(60).std()
-    df["vol_ratio"] = df["vol_5d"] / df["vol_60d"]
-    df["drawdown"] = close / close.rolling(252, min_periods=1).max() - 1
-    logv = np.log(volume.replace(0, np.nan))
-    df["volume_z"] = (logv - logv.rolling(60).mean()) / logv.rolling(60).std()
+    def forward(self, x):
+        _, (h_n, _) = self.lstm(x)
+        h = h_n[-1]
+        logits = self.head(h)
+        log_sigma = self.log_sigma_k.expand(x.shape[0], -1)
+        if self.vol_scale:
+            log_sigma = log_sigma + self.scale(h)
+        return logits, log_sigma
 
-    df["target"] = r.shift(-1)
-    return df
-
-
-def fail(msg):
-    print(f"Error: {msg}", file=sys.stderr)
-    sys.exit(1)
+    @torch.no_grad()
+    def predict(self, X):
+        self.eval()
+        logits, log_sigma = self(torch.as_tensor(X, dtype=torch.float32))
+        return torch.softmax(logits, 1).numpy().astype(float), torch.exp(log_sigma).numpy().astype(float)
 
 
-def main():
-    # --- 1. Leer argumentos de la línea de comandos ---
-    if len(sys.argv) > 3 or (len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help")):
-        print(__doc__)
-        sys.exit(0)
-
-    fecha = sys.argv[1] if len(sys.argv) > 1 else None
-
+# ---------------------------------------------------------------- 2. Entrada por línea de comandos
+fecha_txt = sys.argv[1] if len(sys.argv) > 1 else None
+capital = None
+if len(sys.argv) > 2:
     try:
-        capital = float(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_CAPITAL
+        capital = float(sys.argv[2].replace(",", "."))
     except ValueError:
-        fail(f"capital no válido '{sys.argv[2]}'. Debe ser un número, p. ej. 100000.")
-    if capital <= 0:
-        fail("el capital debe ser positivo.")
+        sys.exit(f"Error: el capital debe ser un número (recibido: {sys.argv[2]!r}).")
 
-    # --- 2. Cargar modelo y datos ---
-    for path in (CSV_PATH, MODEL_PATH):
-        if not os.path.exists(path):
-            fail(f"no se encuentra '{path}'. Ejecuta antes el notebook para generarlo.")
-
-    bundle = joblib.load(MODEL_PATH)
-    model, features, alpha = bundle["model"], bundle["features"], bundle["alpha"]
-
-    prices = pd.read_csv(CSV_PATH, parse_dates=["Date"], index_col="Date")
-    prices = prices[["Close", "Volume"]].astype(float).sort_index()
-    data = build_features(prices)
-
-    # Benchmarks clásicos para comparar (mismas fórmulas que el notebook, sección 5.1)
-    z = stats.norm.ppf(alpha)
-    data["q_hist"] = data["ret"].rolling(250).quantile(alpha)
-    data["q_normal"] = data["ret"].rolling(250).mean() + z * data["ret"].rolling(250).std()
-    data["q_ewma"] = z * np.sqrt((data["ret"] ** 2).ewm(alpha=0.06, adjust=False).mean())
-
-    valid = data.dropna(subset=features)
-
-    # --- 3. Resolver la fecha ---
-    if fecha is None:
-        t = valid.index[-1]
-    else:
-        try:
-            requested = pd.Timestamp(fecha)
-        except ValueError:
-            fail(f"fecha no válida '{fecha}'. Formato esperado: AAAA-MM-DD.")
-        candidates = valid.index[valid.index <= requested]
-        if len(candidates) == 0:
-            fail(f"no hay datos suficientes antes de {requested.date()} "
-                 f"(primera fecha válida: {valid.index[0].date()}).")
-        t = candidates[-1]
-        if requested > valid.index[-1]:
-            print(f"Aviso: {requested.date()} es posterior al último dato; se usa {t.date()}.")
-        elif t != requested:
-            print(f"Aviso: {requested.date()} no fue sesión hábil; se usa {t.date()}.")
-
-    # --- 4. Predecir ---
-    row = valid.loc[[t]]
-    q = float(model.predict(row[features])[0])   # cuantil 5 % del log-retorno (negativo)
-    var_pct = 1 - np.exp(q)                      # pérdida en % "normal" (positiva)
-    var_eur = capital * var_pct
-
-    # --- 5. Mostrar resultados ---
-    nivel = int(round((1 - alpha) * 100))
-    print("=" * 62)
-    print(f" VaR {nivel} % a 1 día · {bundle['ticker']} · al cierre del {t.date()}")
-    print("=" * 62)
-    print(f" Cartera:                 {capital:>14,.0f} €")
-    print(f" Vol. realizada 20d:      {row['vol_20d'].iloc[0] * np.sqrt(252):>14.1%} (anualizada)")
-    print(f" Drawdown (252d):         {row['drawdown'].iloc[0]:>14.1%}")
-    print("-" * 62)
-    print(f" Quantile GBM (modelo):   {var_pct:>8.2%}  →  {var_eur:>12,.0f} €")
-
-    for label, col in [("Normal 250d", "q_normal"), ("Histórico 250d", "q_hist"),
-                       ("EWMA RiskMetrics", "q_ewma")]:
-        qb = row[col].iloc[0]
-        if pd.notna(qb):
-            loss = 1 - np.exp(qb)
-            print(f" {label + ':':<25}{loss:>8.2%}  →  {capital * loss:>12,.0f} €")
-
-    print("-" * 62)
-    print(f" Interpretación: con un {nivel} % de confianza, la pérdida de mañana no")
-    print(f" debería superar {var_eur:,.0f} € (1 de cada {round(1 / alpha)} días sí la superará).")
-
-    # Si ya conocemos el día siguiente, comprobamos qué pasó de verdad
-    realized = row["target"].iloc[0]
-    if pd.notna(realized):
-        next_day = data.index[data.index.get_loc(t) + 1].date()
-        real_pct = np.exp(realized) - 1
-        status = "VIOLACIÓN del VaR" if realized < q else "dentro del VaR"
-        print(f" Resultado real {next_day}: {real_pct:+.2%} ({capital * real_pct:+,.0f} €) → {status}")
-
-    if t <= pd.Timestamp(bundle["train_end"]):
-        print(f" Nota: la fecha está dentro del periodo de entrenamiento (≤ {bundle['train_end']}).")
-    print("=" * 62)
+for ruta in (WEIGHTS_PATH, CONFIG_PATH, DATA_PATH):
+    if not os.path.exists(ruta):
+        sys.exit(f"Falta {ruta}. Ejecuta primero el notebook completo.")
 
 
-if __name__ == "__main__":
-    main()
+# ---------------------------------------------------------------- 3. Carga del modelo y de los datos
+cfg = joblib.load(CONFIG_PATH)
+net = MixtureLSTM(2, cfg["hidden"], cfg["n_regimes"], vol_scale=cfg["vol_scale"])
+net.load_state_dict(torch.load(WEIGHTS_PATH))
+L = cfg["window"]
+
+close = pd.read_csv(DATA_PATH, parse_dates=["Date"], index_col="Date")["Close"].astype(float).sort_index()
+ret = 100 * np.log(close).diff().dropna()              # retornos logarítmicos diarios en %
+R = ret.values
+
+if fecha_txt is None:
+    pos = len(R) - 1
+else:
+    try:
+        fecha = pd.Timestamp(fecha_txt)
+    except ValueError:
+        sys.exit(f"Error: fecha no válida {fecha_txt!r}. Usa el formato AAAA-MM-DD.")
+    pos = int(np.searchsorted(ret.index, fecha, side="right")) - 1        # última sesión con fecha <= la pedida
+if pos < max(L, 250):
+    sys.exit(f"Error: se necesitan al menos {max(L, 250)} sesiones de historia hasta la fecha pedida.")
+fecha_info = ret.index[pos]
+
+
+# ---------------------------------------------------------------- 4. Predicción de la red
+def cuantil_mezcla(alpha, phi, mu, sigma):
+    '''Cuantil de la mezcla Σ φ_k N(μ_k, σ_k) por bisección.'''
+    lo, hi = (mu - 10 * sigma).min(), (mu + 10 * sigma).max()
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if (phi * stats.norm.cdf((mid - mu) / sigma)).sum() < alpha:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def es_mezcla(alpha, q, phi, mu, sigma):
+    z = (q - mu) / sigma
+    return -(phi * (mu * stats.norm.cdf(z) - sigma * stats.norm.pdf(z))).sum() / alpha
+
+
+F = cfg["scaler"].transform(np.column_stack([R, np.abs(R)]))           # mismo escalado que en el entrenamiento
+phi, sigma = net.predict(F[None, pos - L + 1:pos + 1])
+phi, sigma = phi[0], sigma[0]
+mu = net.mu_k.detach().numpy().astype(float)
+alphas = cfg["alphas"]
+
+res = {cfg["model"]: {}}
+for a in alphas:
+    q = cuantil_mezcla(a, phi, mu, sigma)
+    res[cfg["model"]][a] = (-q, es_mezcla(a, q, phi, mu, sigma))
+
+
+# ---------------------------------------------------------------- 5. Rivales clásicos para comparar
+gp = cfg["garch_t"]
+e = R[:pos + 1] - gp["mu"]
+s2 = e.var()
+for x in e:                                             # recursión del GARCH: varianza prevista para el día siguiente
+    s2 = gp["omega"] + gp["a"] * x**2 + gp["b"] * s2
+nu = gp["nu"]; k = np.sqrt((nu - 2) / nu)
+res["GARCH(1,1)-t"] = {}
+for a in alphas:
+    ta = stats.t.ppf(a, nu)
+    q = gp["mu"] + np.sqrt(s2) * ta * k
+    es = -(gp["mu"] - np.sqrt(s2) * k * stats.t.pdf(ta, nu) / a * (nu + ta**2) / (nu - 1))
+    res["GARCH(1,1)-t"][a] = (-q, es)
+
+ult = R[pos - 249:pos + 1]                              # últimos 250 días
+m250, s250 = ult.mean(), ult.std(ddof=1)
+res["Normal 250d"] = {a: (-(m250 + stats.norm.ppf(a) * s250), -(m250 - s250 * stats.norm.pdf(stats.norm.ppf(a)) / a)) for a in alphas}
+res["Histórico 250d"] = {}
+for a in alphas:
+    q = np.quantile(ult, a)
+    res["Histórico 250d"][a] = (-q, -ult[ult <= q].mean())
+
+
+# ---------------------------------------------------------------- 6. Resultado
+nombres = ["calma", "tensión", "crisis"] if cfg["n_regimes"] == 3 else ["calma", "turbulento"]
+print(f"\n=== VaR a 1 día · S&P 500 ({cfg['ticker']}) ===")
+print(f"Modelo: {cfg['model']} (entrenado con datos hasta {cfg['train_end']})")
+print(f"Información hasta: {fecha_info.date()}  →  riesgo de la sesión siguiente")
+if fecha_info <= pd.Timestamp(cfg["train_end"]):
+    print("Nota: esa fecha está dentro del periodo de entrenamiento del modelo (resultado 'in-sample').")
+print("\nProbabilidad de cada régimen para mañana:")
+for n, p_, s_ in zip(nombres, phi, sigma):
+    print(f"   {n:10s} {100 * p_:5.1f} %   (volatilidad diaria del régimen: {s_:.2f} %)")
+
+print(f"\n{'Modelo':20s}" + "".join(f"{f'VaR {1 - a:.0%}':>10s}{f'ES {1 - a:.0%}':>10s}" for a in alphas))
+for nombre, d in res.items():
+    print(f"{nombre:20s}" + "".join(f"{d[a][0]:9.2f}%{d[a][1]:9.2f}%" for a in alphas))
+
+a0 = alphas[0]
+var0 = res[cfg["model"]][a0][0]
+print(f"\nLectura: el {100 * a0:.0f} % de los días, el S&P 500 perderá más de un {var0:.2f} % (VaR {1 - a0:.0%} del modelo).")
+if capital:
+    print(f"Con un capital de {capital:,.0f}: pérdida que solo se superaría el {100 * a0:.0f} % de los días ≈ {capital * (1 - np.exp(-var0 / 100)):,.0f}")
+
+if pos + 1 < len(R):                                    # si el día siguiente ya ocurrió, lo comparamos
+    real = R[pos + 1]
+    estado = "VIOLACIÓN: la pérdida superó al VaR" if real < -var0 else "sin violación"
+    print(f"\nResultado real de {ret.index[pos + 1].date()}: {real:+.2f} %  →  {estado}")
