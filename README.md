@@ -23,7 +23,6 @@ El proyecto tiene dos partes:
 | `docker-compose.yml` | Arranca los tres contenedores del pipeline |
 | `airflow/` | El DAG de 3 pasos (`dags/`) y la receta de su contenedor (`Dockerfile`) |
 | `api/` | La aplicación FastAPI (`app/`) y la receta de su contenedor (`Dockerfile`) |
-| `version_anterior/` | La primera entrega de la clase 4: SPY con Gradient Boosting cuantílico |
 
 ## Resultados principales (notebook)
 
