@@ -31,6 +31,8 @@ VALIDACION = 750      # últimas sesiones reservadas para la parada temprana
 SEMILLAS = 5          # entrenamos 5 veces (como en el notebook) y nos quedamos con la mejor red
 LOG_2PI = np.log(2 * np.pi)
 
+torch.set_num_threads(1)   # red muy pequeña: con un solo hilo no compite con Airflow por la CPU de Docker
+
 
 # ---------------------------------------------------------------- 2. HMM
 def ajustar_hmm(r, n_regimenes, max_iteraciones=200, tolerancia=1e-7):
